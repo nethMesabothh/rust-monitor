@@ -25,4 +25,7 @@ pub mod tls;
 pub mod ui;
 
 #[cfg(windows)]
+pub mod window;
+
+#[cfg(windows)]
 pub mod winservice;

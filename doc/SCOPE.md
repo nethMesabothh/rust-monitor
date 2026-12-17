@@ -41,6 +41,22 @@ Not part of v1.1: anything for several users or several machines.
 
 Not part of v1.2: see the new rows in "Parked" (disk helper, startup list, battery, daily summary, quick actions, tray icon, signing).
 
+## v1.3: "what is eating my PC?" + tray icon (the whole list; details in PLAN-v1.3.md)
+
+| # | What | Done when |
+|---|---|---|
+| A1 ✔ | Real app window (own icon, no address bar) showing the dashboard | Double-click opens it; closing it leaves the monitor running |
+| A2 ✔ | Only one window; a second start brings it to the front | No duplicates |
+| A3 ✔ | If WebView2 is missing, fall back to the browser with a message | Message explains why |
+| S1 | Startup list: what starts at login | Page lists name, command, source, on/off |
+| S2 | Switch a per-user startup entry off/on | Reversible; same flag Task Manager uses |
+| D1 | Drives shown one by one | Each drive used / total on the page |
+| D2 | Disk scan: biggest folders and files (shows only, never deletes) | Button works; time limit; low priority |
+| R1 | Tray icon with tooltip and Open / Quit menu | Icon appears; Quit saves history and stops |
+| V1 | Version number says 1.3.0 | `--version` shows it |
+
+Not part of v1.3: code signing (your decision: skip), single-exe build, battery, daily summary, close-a-program button.
+
 ## Must do now (the whole list)
 
 | # | What | Why |
@@ -59,12 +75,14 @@ Each item needs a real need first. Do not start one "just because".
 | Idea | Why it is parked |
 |---|---|
 | ~~Save history to disk~~ | Done in v1.1 |
-| Disk space helper (what fills the drives; shows only, never deletes) | A different job than "who is slow?" |
-| List of programs that start at login | Needs registry and folder reading; own design |
+| ~~Disk space helper~~ | Planned in v1.3 (D1, D2) |
+| ~~List of programs that start at login~~ | Planned in v1.3 (S1, S2) |
 | Battery and temperature | Only useful on a laptop; hardware support varies |
 | Daily summary note | Nice to have; no real need yet |
 | Quick action: close a stuck program | Risky; needs a confirmation step |
-| Tray icon (an icon near the clock) | Extra code; the pop-up and the app icon cover most of it |
+| ~~Tray icon~~ | Planned in v1.3 (R1) |
+| Fully native Rust screens (no web page, e.g. egui) | Large rewrite; the app window (A1) gives the app feel for much less |
+| One single .exe instead of two | Two files work; needs a design for "no console" and "terminal commands" in one program |
 | Code signing of the .exe | Costs money; Windows shows "unknown publisher" until then |
 | Remove stale OFFLINE machines from the page | Needs an admin login in the web page; today: `curl -X DELETE` (see deploy/README.md) |
 | ~~Alert thresholds in settings~~ | Done in v1.1 |

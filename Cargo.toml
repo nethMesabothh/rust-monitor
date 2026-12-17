@@ -30,7 +30,9 @@ strip = "symbols"    # remove debug names from the executable
 winresource = "0.1"
 
 [target."cfg(windows)".dependencies]
+tao = "0.38.0"
 windows-service = "0.8.1"
 # Only for the message boxes of the click-to-run app.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+wry = "0.58.2"
 # panic = "abort" is deliberately NOT set: a panic in one request or task must not kill the whole program.

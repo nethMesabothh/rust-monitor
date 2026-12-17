@@ -3,6 +3,7 @@
 
 use std::{
     fs, io,
+    net::SocketAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -47,8 +48,21 @@ pub fn write_choice(dir: &Path, yes: bool) -> io::Result<()> {
     fs::write(choice_path(dir), if yes { "yes" } else { "no" })
 }
 
-/// The whole job of the app. `ask` shows the first-run question and returns the answer.
-pub fn run(dir: &Path, app_exe: &Path, ask: impl FnOnce() -> bool) -> Result<(), String> {
+/// May the app window show this address? Only our own monitor (127.0.0.1 and its port):
+/// the window must never become a browser for other sites.
+pub fn is_own_address(url: &str, addr: SocketAddr) -> bool {
+    let origin = format!("http://{}:{}", addr.ip(), addr.port());
+    match url.strip_prefix(&origin) {
+        // The next character must end the "host:port" part. Otherwise
+        // "http://127.0.0.1:8080@evil.com/" or "http://127.0.0.1:80801/" would pass.
+        Some(rest) => rest.is_empty() || rest.starts_with(['/', '?', '#']),
+        None => false,
+    }
+}
+
+/// The whole job of the app, up to the window: makes sure the monitor runs and returns the
+/// dashboard link. `ask` shows the first-run question and returns the answer.
+pub fn run(dir: &Path, app_exe: &Path, ask: impl FnOnce() -> bool) -> Result<String, String> {
     let server = find_server_exe(app_exe)?;
     let addr = local::address()?;
 
@@ -71,8 +85,7 @@ pub fn run(dir: &Path, app_exe: &Path, ask: impl FnOnce() -> bool) -> Result<(),
     }
 
     let token = local::load_or_create_token(dir).map_err(|e| format!("cannot read the login token: {e}"))?;
-    local::open_url(&local::dashboard_url(addr, &token));
-    Ok(())
+    Ok(local::dashboard_url(addr, &token))
 }
 
 // ------------------------------------------------------------------ message boxes
@@ -146,6 +159,34 @@ mod tests {
         fs::write(choice_path(&d), "garbage").unwrap();
         assert_eq!(read_choice(&d), None, "unknown content means ask again");
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_window_only_shows_our_own_address() {
+        let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        for ok in [
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080/",
+            "http://127.0.0.1:8080/#token=abc",
+            "http://127.0.0.1:8080/api/v1/hosts?x=1",
+        ] {
+            assert!(is_own_address(ok, addr), "{ok}");
+        }
+        for bad in [
+            "https://example.com/",
+            "http://127.0.0.1:8081/",
+            "http://127.0.0.1:80801/",
+            "http://127.0.0.1:8080@evil.com/",
+            "http://127.0.0.1:8080.evil.com/",
+            "http://localhost:8080/",
+            "https://127.0.0.1:8080/",
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "about:blank",
+            "",
+        ] {
+            assert!(!is_own_address(bad, addr), "{bad}");
+        }
     }
 
     #[test]
