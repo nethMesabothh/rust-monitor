@@ -1,10 +1,13 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
 
 use crate::metrics::Metrics;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AlertKind {
     Cpu,
@@ -19,6 +22,37 @@ pub struct Alert {
     pub message: String,
     /// How long this has been true.
     pub since_secs: u64,
+}
+
+/// One alert together with the machine it belongs to (one row of the alert list).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ActiveAlert {
+    pub agent_id: String,
+    pub hostname: String,
+    #[serde(flatten)]
+    pub alert: Alert,
+}
+
+/// Turns "the list of alerts that are active now" into "the alerts that just STARTED".
+/// This is what decides when a pop-up is shown: once per problem, not every few seconds.
+#[derive(Debug, Default)]
+pub struct Watcher {
+    known: HashSet<(String, AlertKind)>,
+}
+
+impl Watcher {
+    /// Call with the full current list. Returns only the alerts that were not active last time.
+    /// An alert that ends and later starts again is new again.
+    pub fn update(&mut self, current: &[ActiveAlert]) -> Vec<ActiveAlert> {
+        let now: HashSet<_> = current.iter().map(|a| (a.agent_id.clone(), a.alert.kind)).collect();
+        let fresh = current
+            .iter()
+            .filter(|a| !self.known.contains(&(a.agent_id.clone(), a.alert.kind)))
+            .cloned()
+            .collect();
+        self.known = now;
+        fresh
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,5 +211,44 @@ mod tests {
         assert_eq!(a[0].kind, AlertKind::Offline);
         // 19 s of silence is still "online"
         assert!(tr.active(t, secs(19), &m(0.0, 0), &th).iter().all(|a| a.kind != AlertKind::Offline));
+    }
+
+    fn active(agent: &str, kind: AlertKind) -> ActiveAlert {
+        ActiveAlert {
+            agent_id: agent.into(),
+            hostname: format!("host-{agent}"),
+            alert: Alert { kind, message: "m".into(), since_secs: 1 },
+        }
+    }
+
+    #[test]
+    fn watcher_reports_each_problem_once() {
+        let mut w = Watcher::default();
+        let disk = active("a", AlertKind::Disk);
+
+        assert_eq!(w.update(&[]), vec![], "nothing active, nothing new");
+        let now = std::slice::from_ref(&disk);
+        assert_eq!(w.update(now), vec![disk.clone()], "first time: new");
+        assert_eq!(w.update(now), vec![], "still active: no repeat");
+        assert_eq!(w.update(now), vec![], "still active: no repeat");
+    }
+
+    #[test]
+    fn watcher_fires_again_after_the_problem_went_away() {
+        let mut w = Watcher::default();
+        let disk = active("a", AlertKind::Disk);
+        w.update(std::slice::from_ref(&disk));
+        w.update(&[]); // recovered
+        assert_eq!(w.update(std::slice::from_ref(&disk)), vec![disk], "a new episode is a new alert");
+    }
+
+    #[test]
+    fn watcher_tells_kinds_and_machines_apart() {
+        let mut w = Watcher::default();
+        let (disk_a, cpu_a, disk_b) =
+            (active("a", AlertKind::Disk), active("a", AlertKind::Cpu), active("b", AlertKind::Disk));
+        w.update(std::slice::from_ref(&disk_a));
+        // a second kind on the same machine, and the same kind on another machine, are both new
+        assert_eq!(w.update(&[disk_a, cpu_a.clone(), disk_b.clone()]), vec![cpu_a, disk_b]);
     }
 }

@@ -16,6 +16,27 @@ interface Props {
   fmtAxis: (v: number) => string;
 }
 
+/** The server stores one sample per 30 s. A longer pause (the server or the PC was off) is a gap. */
+export const GAP_SECS = 90;
+
+/** Cuts the samples into runs without a gap, so a pause is drawn as a pause. */
+export function segments(samples: Sample[]): Sample[][] {
+  const runs: Sample[][] = [];
+  for (const s of samples) {
+    const run = runs[runs.length - 1];
+    if (run && s.t - run[run.length - 1].t <= GAP_SECS) run.push(s);
+    else runs.push([s]);
+  }
+  return runs;
+}
+
+/** "-45 s", "-10 min", "-3 h": how far back the chart reaches. */
+export function spanLabel(span: number): string {
+  if (span < 120) return `-${span} s`;
+  if (span < 7200) return `-${Math.round(span / 60)} min`;
+  return `-${Math.round(span / 3600)} h`;
+}
+
 const W = 600;
 const H = 150;
 const PAD = { l: 44, r: 8, t: 8, b: 20 };
@@ -57,22 +78,23 @@ export function Chart({ title, samples, series, max, fmtAxis }: Props) {
             waiting for data...
           </text>
         )}
-        {samples.length === 1 &&
-          series.map((s) => (
-            <circle key={s.key} className={s.cls} cx={x(samples[0].t)} cy={y(samples[0][s.key])} r={3} />
-          ))}
-        {samples.length > 1 &&
-          series.map((s) => (
-            <polyline
-              key={s.key}
-              className={s.cls}
-              points={samples.map((p) => `${x(p.t).toFixed(1)},${y(p[s.key]).toFixed(1)}`).join(" ")}
-            />
-          ))}
+        {segments(samples).map((run, i) =>
+          series.map((s) =>
+            run.length === 1 ? (
+              <circle key={`${i}-${s.key}`} className={s.cls} cx={x(run[0].t)} cy={y(run[0][s.key])} r={3} />
+            ) : (
+              <polyline
+                key={`${i}-${s.key}`}
+                className={s.cls}
+                points={run.map((p) => `${x(p.t).toFixed(1)},${y(p[s.key]).toFixed(1)}`).join(" ")}
+              />
+            ),
+          ),
+        )}
         {samples.length > 0 && (
           <>
             <text x={PAD.l} y={H - 5}>
-              {span >= 120 ? `-${Math.round(span / 60)} min` : `-${span} s`}
+              {spanLabel(span)}
             </text>
             <text x={W - PAD.r} y={H - 5} textAnchor="end">
               now

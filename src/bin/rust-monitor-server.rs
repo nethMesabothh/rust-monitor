@@ -1,36 +1,57 @@
-use std::{error::Error, net::SocketAddr, process::Command, time::Duration};
+use std::{error::Error, net::SocketAddr, time::Duration};
 
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use rust_monitor::{
+    alerts::Watcher,
     auth::random_hex,
     config::{data_dir, env_nonempty},
-    monitor,
+    local, monitor, notify,
+    logger::Logger,
     report::Report,
     server::{AppState, router},
+    server_cli::{ServerCommand, USAGE, parse},
+    settings::Settings,
     system_info::SystemInfo,
     tls::ensure_self_signed,
 };
 
-const USAGE: &str = "\
-rust-monitor-server
-
-USAGE:
-    rust-monitor-server            secure server (HTTPS) for many agents
-    rust-monitor-server --local    easy mode: server + an agent for THIS PC, plain HTTP,
-                                   opens your browser already logged in
-
-Settings (environment variables) are described in deploy/README.md.";
+/// How often the history is written to disk.
+const HISTORY_SAVE_EVERY: Duration = Duration::from_secs(60);
+/// The id of the built-in agent of personal mode (fixed, so its saved history finds it again).
+const LOCAL_AGENT_ID: &str = "local";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    match std::env::args().nth(1).as_deref() {
-        None => {}
-        Some("--local") => return run_local().await,
-        Some("-h" | "--help") => {
+    let command = parse(std::env::args().skip(1)).map_err(|e| format!("{e}\n\n{USAGE}"))?;
+    let dir = local::dir();
+    match command {
+        ServerCommand::Normal => {}
+        ServerCommand::Help => {
             println!("{USAGE}");
             return Ok(());
         }
-        Some(other) => return Err(format!("unknown option '{other}'\n\n{USAGE}").into()),
+        ServerCommand::Local { background: true, .. } => return start_background(&dir),
+        ServerCommand::Local { quiet, .. } => return run_local(&dir, quiet).await,
+        ServerCommand::Stop => {
+            println!("{}", local::stop(&dir)?);
+            return Ok(());
+        }
+        ServerCommand::Restart => {
+            println!("{}", local::stop(&dir)?);
+            return start_background(&dir);
+        }
+        ServerCommand::Open => return open_dashboard(&dir),
+        ServerCommand::InstallAutostart => {
+            println!("{}", local::install_autostart(&dir)?);
+            println!("It starts hidden at every login. Open the dashboard with: rust-monitor-server --open");
+            return Ok(());
+        }
+        ServerCommand::RemoveAutostart => {
+            println!("{}", local::remove_autostart(&dir)?);
+            return Ok(());
+        }
+        ServerCommand::Settings => return show_settings(&dir),
+        ServerCommand::NotifyTest => return notify_test(),
     }
     let data = std::env::var_os("RUST_MONITOR_DATA_DIR")
         .map(std::path::PathBuf::from)
@@ -52,9 +73,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let viewer_token = key("RUST_MONITOR_VIEWER_TOKEN");
 
     // `to_string()` so the message prints as plain text instead of a debug dump.
-    let state = AppState::new(&admin_key, &viewer_token, Some(data.join("agents.json")))
+    let settings = Settings::load(&data.join("settings.json"))?;
+    let state = AppState::with_thresholds(&admin_key, &viewer_token, Some(data.join("agents.json")), settings.thresholds())
         .map_err(|e| format!("{e} (variables RUST_MONITOR_ADMIN_KEY and RUST_MONITOR_VIEWER_TOKEN)"))?;
-    let app = router(state);
+    let history_file = data.join("history.json");
+    state.load_history(&history_file)?;
+    state.spawn_history_saver(history_file.clone(), HISTORY_SAVE_EVERY);
+    let app = router(state.clone());
 
     let handle = Handle::new();
     let shutdown = handle.clone();
@@ -89,6 +114,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .serve(app.into_make_service_with_connect_info::<SocketAddr>())
             .await?;
     }
+    state.save_history(&history_file).await?; // the last minute must not be lost
     println!("stopped");
     Ok(())
 }
@@ -119,59 +145,125 @@ fn print_banner(
     println!("Web page: {scheme}://{addr}/\n");
 }
 
-/// Easy mode for one computer: no certificate, no keys to copy.
-/// Plain HTTP is acceptable ONLY because it never leaves this PC (loopback address).
-async fn run_local() -> Result<(), Box<dyn Error>> {
-    let addr: SocketAddr = env_nonempty("RUST_MONITOR_BIND").unwrap_or_else(|| "127.0.0.1:8080".into()).parse()?;
-    if !addr.ip().is_loopback() {
-        return Err("--local only works with a localhost address (127.0.0.1). Use the normal mode for a network.".into());
+/// Starts a hidden copy of this program and returns at once.
+fn start_background(dir: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    if local::running_pid(dir).is_some() {
+        println!("it is already running. Open it with: rust-monitor-server --open");
+        return Ok(());
     }
+    let addr = local::address()?;
+    local::spawn_background(&std::env::current_exe()?, dir)?;
+    if !local::wait_until_up(addr, Duration::from_secs(15)) {
+        return Err(format!("it did not start. Look at {}", local::log_path(dir).display()).into());
+    }
+    println!("running in the background. Open it with: rust-monitor-server --open");
+    Ok(())
+}
 
-    let viewer_token = random_hex(32);
-    let state = AppState::new(&random_hex(32), &viewer_token, None)?;
+fn open_dashboard(dir: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    if local::running_pid(dir).is_none() {
+        return Err("it is not running. Start it with: rust-monitor-server --local --background".into());
+    }
+    let url = local::dashboard_url(local::address()?, &local::load_or_create_token(dir)?);
+    println!("opening {url}");
+    local::open_url(&url);
+    Ok(())
+}
 
-    // The built-in agent talks to the server's memory directly: no HTTP, no token to carry around.
+fn show_settings(dir: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    let path = local::settings_path(dir);
+    if Settings::write_default_if_missing(&path)? {
+        println!("created {} with the default values", path.display());
+    }
+    let settings = Settings::load(&path)?; // also checks that the file is valid
+    println!("settings file: {}\n{}", path.display(), serde_json::to_string_pretty(&settings)?);
+    println!("\nEdit the file, then apply it with: rust-monitor-server --restart");
+    Ok(())
+}
+
+fn notify_test() -> Result<(), Box<dyn Error>> {
+    let mut child = notify::show("Rust Monitor", "Test: this is how an alert will look (Disk at 91%).")
+        .map_err(|e| format!("cannot show a pop-up: {e}"))?;
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(format!("the pop-up helper failed ({status}). Is a notification service available?").into());
+    }
+    println!("a test pop-up was sent. If you saw nothing, check that Windows notifications / Focus assist allow it.");
+    Ok(())
+}
+
+/// Personal mode: the server and an agent for THIS PC, plain HTTP on localhost.
+/// Plain HTTP is acceptable ONLY because it never leaves this PC (loopback address).
+async fn run_local(dir: &std::path::Path, quiet: bool) -> Result<(), Box<dyn Error>> {
+    let addr = local::address()?;
+    let settings = Settings::load(&local::settings_path(dir))?;
+    let viewer_token = local::load_or_create_token(dir)?;
+    let mut log = Logger::console();
+
+    let state = AppState::with_thresholds(&random_hex(32), &viewer_token, None, settings.thresholds())?;
+
+    // The built-in agent feeds the server's memory directly: no HTTP, no token to carry around.
     let info = SystemInfo::collect();
-    let agent = state.add_agent(&info.hostname).map_err(|c| format!("cannot register the local agent: {c}"))?;
+    state.ensure_local_agent(LOCAL_AGENT_ID, &info.hostname);
+    let history_file = local::history_path(dir);
+    match state.load_history(&history_file) {
+        Ok(n) if n > 0 => log.log("history restored from disk"),
+        Ok(_) => {}
+        // A damaged history file must not stop the monitor: say so and start fresh.
+        Err(e) => log.log(&format!("could not restore history ({e}); starting with an empty one")),
+    }
     let mut samples = monitor::spawn(Duration::from_secs(2))?;
     let feeder = state.clone();
     tokio::spawn(async move {
         while let Some(m) = samples.recv().await {
-            let _ = feeder.ingest(&agent.agent_id, Report::new(&info, &m));
+            let _ = feeder.ingest(LOCAL_AGENT_ID, Report::new(&info, &m));
         }
     });
+    state.spawn_history_saver(history_file.clone(), HISTORY_SAVE_EVERY);
 
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
-        format!("cannot listen on {addr}: {e}\nIs another copy running? Stop it, or set RUST_MONITOR_BIND=127.0.0.1:8081")
-    })?;
-    let link = format!("http://{addr}/#token={viewer_token}");
-    println!("rust-monitor LOCAL mode: server and agent for this PC, plain HTTP, this PC only.");
-    let open_it = env_nonempty("RUST_MONITOR_NO_BROWSER").is_none();
-    println!(
-        "\nOpen this link (it logs you in{}):\n  {link}",
-        if open_it { "; it opens by itself now" } else { "" }
-    );
-    println!("\nPress Ctrl+C to stop.");
-    if open_it {
-        open_browser(&link);
+    if settings.notifications && env_nonempty("RUST_MONITOR_NO_NOTIFY").is_none() {
+        spawn_notifier(state.clone());
     }
 
-    axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>())
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+        format!("cannot listen on {addr}: {e}\nIs another copy running? Stop it with: rust-monitor-server --stop")
+    })?;
+    local::write_pid(dir)?;
+
+    let link = local::dashboard_url(addr, &viewer_token);
+    log.log(&format!("personal mode on http://{addr} (this PC only); settings: {}", local::settings_path(dir).display()));
+    if !quiet {
+        let open_it = env_nonempty("RUST_MONITOR_NO_BROWSER").is_none();
+        println!(
+            "\nOpen this link (it logs you in{}):\n  {link}\n\nTip: run it hidden at every login with: rust-monitor-server --install-autostart\nPress Ctrl+C to stop.",
+            if open_it { "; it opens by itself now" } else { "" }
+        );
+        if open_it {
+            local::open_url(&link);
+        }
+    }
+
+    axum::serve(listener, router(state.clone()).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;
-    println!("stopped");
+    state.save_history(&history_file).await?;
+    local::remove_pid(dir);
+    log.log("stopped");
     Ok(())
 }
 
-/// Best effort: if it fails, the link is already printed above.
-fn open_browser(url: &str) {
-    #[cfg(windows)]
-    let result = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-    #[cfg(target_os = "macos")]
-    let result = Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let result = Command::new("xdg-open").arg(url).spawn();
-    let _ = result;
+/// Shows one pop-up when an alert STARTS (see `Watcher`), checked every 5 seconds.
+fn spawn_notifier(state: AppState) {
+    tokio::spawn(async move {
+        let mut watcher = Watcher::default();
+        let mut ticker = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            ticker.tick().await;
+            for fresh in watcher.update(&state.active_alerts()) {
+                notify::show_detached(&format!("Rust Monitor: {}", fresh.hostname), &fresh.alert.message);
+            }
+        }
+    });
 }

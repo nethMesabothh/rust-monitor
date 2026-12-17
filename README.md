@@ -5,6 +5,8 @@ network and top processes, and a **server** shows all machines in a web dashboar
 Built step by step to learn Rust. Scope and finish line: [SCOPE.md](SCOPE.md).
 
 **Try it in one command** (needs only `cargo`): see [RUNNING.md](RUNNING.md).
+For **your own PC** it can also run hidden at every login, show a pop-up when something is wrong,
+and keep 24 hours of history (`rust-monitor-server --install-autostart`).
 
 ```
 cargo run --release --bin rust-monitor-server -- --local
@@ -16,7 +18,7 @@ cargo run --release --bin rust-monitor-server -- --local
   machine A ┐                                  ┌──────────────────────────────┐
   [agent]   │  HTTPS + JSON, one token each    │  rust-monitor-server         │
   machine B ├────────────────────────────────► │  - checks tokens (hashed)    │ ◄── browser
-  [agent]   │  every 2 s                       │  - keeps 2 h of history      │     (React page,
+  [agent]   │  every 2 s                       │  - keeps 24 h of history     │     (React page,
   machine C ┘                                  │  - works out alerts          │      viewer token)
                                                └──────────────────────────────┘
 ```

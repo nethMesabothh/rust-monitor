@@ -17,9 +17,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::alerts::{Alert, Thresholds, Tracker};
+use crate::alerts::{ActiveAlert, Alert, Thresholds, Tracker};
 use crate::auth::{bearer, random_hex, secrets_match, sha256_hex};
-use crate::history::{History, Sample};
+use crate::history::{History, RETENTION_SECS, Sample};
 use crate::report::{Report, validate_hostname};
 use crate::throttle::Throttle;
 
@@ -51,6 +51,10 @@ struct Inner {
     agents: RwLock<HashMap<String, AgentRecord>>,
     /// Latest report per agent id. Memory only.
     hosts: RwLock<HashMap<String, Entry>>,
+    /// History loaded from disk, waiting for its agent to report again.
+    saved_history: Mutex<HashMap<String, Vec<Sample>>>,
+    /// Makes sure two history saves never run at the same time.
+    history_lock: tokio::sync::Mutex<()>,
     registry_path: Option<PathBuf>,
     /// Wrong tokens per network address.
     throttle: Mutex<Throttle>,
@@ -80,15 +84,6 @@ struct HostSummary {
     /// "ok", "alert" or "offline"
     status: &'static str,
     alerts: Vec<Alert>,
-}
-
-/// One row of the global alert list.
-#[derive(Serialize)]
-struct AlertView {
-    agent_id: String,
-    hostname: String,
-    #[serde(flatten)]
-    alert: Alert,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +137,8 @@ impl AppState {
                 thresholds,
                 agents: RwLock::new(agents),
                 hosts: RwLock::new(HashMap::new()),
+                saved_history: Mutex::new(HashMap::new()),
+                history_lock: tokio::sync::Mutex::new(()),
                 registry_path,
                 throttle: Mutex::new(Throttle::default()),
                 persist_lock: tokio::sync::Mutex::new(()),
@@ -219,7 +216,11 @@ impl AppState {
         let entry = hosts.entry(agent_id.to_string()).or_insert_with(|| Entry {
             report: report.clone(),
             received: now,
-            history: History::default(),
+            // First report since the server started: bring back what was saved on disk.
+            history: match self.inner.saved_history.lock().unwrap_or_else(|e| e.into_inner()).remove(agent_id) {
+                Some(saved) => History::from_saved(saved, unix),
+                None => History::default(),
+            },
             tracker: Tracker::default(),
         });
         entry.history.record(now, unix, &report.metrics);
@@ -238,6 +239,96 @@ pub enum IngestError {
     Invalid(&'static str),
     /// The agent was revoked (or never existed).
     UnknownAgent,
+}
+
+impl AppState {
+    /// Every alert that is active right now, longest-running first.
+    pub fn active_alerts(&self) -> Vec<ActiveAlert> {
+        let now = Instant::now();
+        let th = &self.inner.thresholds;
+        let hosts = self.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
+        let mut all: Vec<ActiveAlert> = hosts
+            .iter()
+            .flat_map(|(id, e)| {
+                e.tracker
+                    .active(now, now.duration_since(e.received), &e.report.metrics, th)
+                    .into_iter()
+                    .map(|alert| ActiveAlert {
+                        agent_id: id.clone(),
+                        hostname: e.report.info.hostname.clone(),
+                        alert,
+                    })
+            })
+            .collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.alert.since_secs));
+        all
+    }
+
+    /// For `--local` mode: a registered agent with a FIXED id, so its saved history
+    /// finds its way back after a restart. Its secret is thrown away at once, so nobody
+    /// can ever log in as this agent over HTTP: it feeds the server directly instead.
+    pub fn ensure_local_agent(&self, id: &str, hostname: &str) {
+        let mut agents = self.inner.agents.write().unwrap_or_else(|e| e.into_inner());
+        agents.insert(
+            id.to_string(),
+            AgentRecord { hostname: hostname.to_string(), token_hash: sha256_hex(&random_hex(32)) },
+        );
+    }
+
+    /// Loads saved history. A missing file is fine (first start). A damaged file is an
+    /// error: better to say so than to lose a day of history without a word.
+    /// Returns how many machines had history.
+    pub fn load_history(&self, path: &std::path::Path) -> io::Result<usize> {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let loaded: HashMap<String, Vec<Sample>> = serde_json::from_slice(&bytes)
+            .map_err(|e| io::Error::other(format!("{} is damaged: {e}", path.display())))?;
+        let count = loaded.len();
+        *self.inner.saved_history.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
+        Ok(count)
+    }
+
+    /// Writes the history of every machine (plus history still waiting to be claimed).
+    pub async fn save_history(&self, path: &std::path::Path) -> io::Result<()> {
+        let _one_at_a_time = self.inner.history_lock.lock().await;
+
+        let json = {
+            let mut all: HashMap<String, Vec<Sample>> =
+                self.inner.saved_history.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let hosts = self.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
+            for (id, e) in hosts.iter() {
+                all.insert(id.clone(), e.history.samples());
+            }
+            // Don't write what would be dropped at load time anyway.
+            let oldest = unix_secs().saturating_sub(RETENTION_SECS);
+            all.values_mut().for_each(|v| v.retain(|s| s.t >= oldest));
+            all.retain(|_, v| !v.is_empty());
+            serde_json::to_vec(&all).map_err(io::Error::other)?
+        };
+        if let Some(dir) = path.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        // Temp file + rename: a crash never leaves a half-written history.
+        let tmp = path.with_extension("json.tmp");
+        tokio::fs::write(&tmp, json).await?;
+        tokio::fs::rename(&tmp, path).await
+    }
+
+    /// Saves the history every `every`, until the program ends.
+    pub fn spawn_history_saver(&self, path: PathBuf, every: std::time::Duration) {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(every);
+            ticker.tick().await; // the first tick fires at once: skip it
+            loop {
+                ticker.tick().await;
+                let _ = state.save_history(&path).await; // best effort; the next round tries again
+            }
+        });
+    }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -433,26 +524,8 @@ async fn list_hosts(State(state): State<AppState>) -> Json<Vec<HostSummary>> {
     Json(list)
 }
 
-async fn list_alerts(State(state): State<AppState>) -> Json<Vec<AlertView>> {
-    let now = Instant::now();
-    let th = &state.inner.thresholds;
-    let hosts = state.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
-    let mut all: Vec<AlertView> = hosts
-        .iter()
-        .flat_map(|(id, e)| {
-            e.tracker
-                .active(now, now.duration_since(e.received), &e.report.metrics, th)
-                .into_iter()
-                .map(|alert| AlertView {
-                    agent_id: id.clone(),
-                    hostname: e.report.info.hostname.clone(),
-                    alert,
-                })
-        })
-        .collect();
-    // Longest-running problems first.
-    all.sort_by_key(|a| std::cmp::Reverse(a.alert.since_secs));
-    Json(all)
+async fn list_alerts(State(state): State<AppState>) -> Json<Vec<ActiveAlert>> {
+    Json(state.active_alerts())
 }
 
 async fn get_host(
@@ -872,5 +945,95 @@ mod tests {
             let r = c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap();
             assert_eq!(r.status(), 200);
         }
+    }
+
+    fn temp_dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rm-srv-{}", random_hex(6)));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[tokio::test]
+    async fn history_survives_a_restart() {
+        let dir = temp_dir();
+        let path = dir.join("history.json");
+
+        let first = AppState::new(ADMIN, VIEWER, None).unwrap();
+        first.ensure_local_agent("local", "MY-PC");
+        first.ingest("local", sample("MY-PC")).unwrap();
+        first.save_history(&path).await.unwrap();
+        assert!(!dir.join("history.json.tmp").exists(), "no temp file may be left behind");
+
+        // "restart": a new state that knows nothing, loads the file, and the agent reports again
+        let second = AppState::new(ADMIN, VIEWER, None).unwrap();
+        second.ensure_local_agent("local", "MY-PC");
+        assert_eq!(second.load_history(&path).unwrap(), 1);
+        second.ingest("local", sample("MY-PC")).unwrap();
+
+        let base = start_with(second).await;
+        let c = reqwest::Client::new();
+        let h: Vec<serde_json::Value> = c
+            .get(format!("{base}/api/v1/hosts/local/history"))
+            .bearer_auth(VIEWER)
+            .send().await.unwrap().json().await.unwrap();
+        // one sample from before the restart + one new one (the first report after a restart is stored at once)
+        assert_eq!(h.len(), 2, "{h:?}");
+        assert!(h[0]["t"].as_u64().unwrap() <= h[1]["t"].as_u64().unwrap(), "oldest first");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn saved_history_of_a_silent_machine_is_kept_for_the_next_save() {
+        let dir = temp_dir();
+        let path = dir.join("history.json");
+        let a = AppState::new(ADMIN, VIEWER, None).unwrap();
+        a.ensure_local_agent("local", "PC");
+        a.ingest("local", sample("PC")).unwrap();
+        a.save_history(&path).await.unwrap();
+
+        // the agent has NOT reported yet after this start, and we save again
+        let b = AppState::new(ADMIN, VIEWER, None).unwrap();
+        b.load_history(&path).unwrap();
+        b.save_history(&path).await.unwrap();
+
+        let c = AppState::new(ADMIN, VIEWER, None).unwrap();
+        assert_eq!(c.load_history(&path).unwrap(), 1, "history must not be lost just because nobody reported yet");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn missing_history_is_fine_but_a_damaged_file_is_an_error() {
+        let dir = temp_dir();
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        assert_eq!(state.load_history(&dir.join("nope.json")).unwrap(), 0);
+        std::fs::write(dir.join("bad.json"), "{ not json").unwrap();
+        let e = state.load_history(&dir.join("bad.json")).unwrap_err();
+        assert!(e.to_string().contains("damaged"), "{e}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn the_local_agent_cannot_be_used_over_http() {
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.ensure_local_agent("local", "MY-PC");
+        let base = start_with(state).await;
+        let c = reqwest::Client::new();
+        // its secret was thrown away: no token can log in as "local"
+        for token in ["local.", "local.0000", &format!("local.{}", "0".repeat(64)), "local"] {
+            let r = c.post(format!("{base}/api/v1/metrics")).bearer_auth(token).json(&sample("MY-PC")).send().await.unwrap();
+            assert_eq!(r.status(), 401, "token {token:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn active_alerts_lists_what_the_page_would_show() {
+        let state = AppState::with_thresholds(ADMIN, VIEWER, None, fast_alerts()).unwrap();
+        state.ensure_local_agent("local", "MY-PC");
+        assert!(state.active_alerts().is_empty());
+        state.ingest("local", sample("MY-PC")).unwrap(); // 12.5% CPU, limit is 10%
+        let alerts = state.active_alerts();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!((alerts[0].agent_id.as_str(), alerts[0].hostname.as_str()), ("local", "MY-PC"));
+        assert_eq!(alerts[0].alert.kind, crate::alerts::AlertKind::Cpu);
     }
 }

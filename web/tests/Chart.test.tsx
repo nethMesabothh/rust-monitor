@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Sample } from "../src/api";
-import { Chart } from "../src/Chart";
+import { Chart, GAP_SECS, segments, spanLabel } from "../src/Chart";
 import { percent } from "../src/format";
 
 const s = (t: number, cpu: number): Sample => ({ t, cpu, mem: 0, disk: 0, rx: 0, tx: 0 });
@@ -41,5 +41,29 @@ describe("Chart", () => {
     const { container } = draw([s(0, 10), s(600, 42)]);
     expect(container.textContent).toContain("CPU 42%");
     expect(container.textContent).toContain("-10 min");
+  });
+
+  it("draws a pause as a gap: two separate lines, never one line across the hole", () => {
+    const { container } = draw([s(0, 10), s(30, 20), s(60, 30), s(60 + GAP_SECS + 1, 40), s(150 + GAP_SECS, 50)]);
+    expect(container.querySelectorAll("polyline")).toHaveLength(2);
+  });
+
+  it("a lone sample after a gap becomes a dot", () => {
+    const { container } = draw([s(0, 10), s(30, 20), s(10_000, 5)]);
+    expect(container.querySelectorAll("polyline")).toHaveLength(1);
+    expect(container.querySelectorAll("circle")).toHaveLength(1);
+  });
+
+  it("labels the time span in seconds, minutes or hours", () => {
+    expect(spanLabel(45)).toBe("-45 s");
+    expect(spanLabel(600)).toBe("-10 min");
+    expect(spanLabel(7200)).toBe("-2 h");
+    expect(spanLabel(86_400)).toBe("-24 h");
+  });
+
+  it("segments: samples exactly GAP_SECS apart stay together", () => {
+    expect(segments([s(0, 1), s(GAP_SECS, 2)])).toHaveLength(1);
+    expect(segments([s(0, 1), s(GAP_SECS + 1, 2)])).toHaveLength(2);
+    expect(segments([])).toEqual([]);
   });
 });

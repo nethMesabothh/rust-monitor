@@ -15,6 +15,20 @@ That is **done**. This file stops the project from growing for ever.
 
 When the boxes are ticked: tag `v1.0`, and stop adding features.
 
+## v1.1: "for me alone" (the whole list; same rules apply)
+
+Goal: run on ONE personal PC and tell me when something is wrong, without me looking.
+Moved up from "Parked" because there is now a real user (the owner) who needs them.
+
+| # | What | Done when |
+|---|---|---|
+| P1 ✔ | Desktop pop-up when an alert starts (once per problem) | A test pop-up shows; no repeats while the alert lasts |
+| P2 ✔ | Start at login, hidden. Commands: install / remove / stop / restart / open | Install, reboot-free check, and remove all work |
+| P3 ✔ | History saved to disk, 24 hours, restored on start | Restart keeps the charts; gaps are drawn as gaps |
+| P4 ✔ | Alert limits in a settings file | A wrong value gives a clear error; a typo in a name is rejected |
+
+Not part of v1.1: anything for several users or several machines.
+
 ## Must do now (the whole list)
 
 | # | What | Why |
