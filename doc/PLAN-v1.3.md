@@ -17,9 +17,9 @@ Not in v1.3: code signing (costs money, your decision), single-exe build, batter
 - [x] **D1 Drives**: the page shows each drive (used / total), not only one summed number.
 - [x] **D2 Disk scan**: a "Scan" button lists the biggest folders and the biggest files in your user folder
       (or the whole system drive, slower). Shows only. Nothing is ever deleted.
-- [ ] **R1 Tray icon**: an icon near the clock with a tooltip (CPU, memory, alerts) and a menu:
+- [x] **R1 Tray icon**: an icon near the clock with a tooltip (CPU, memory, alerts) and a menu:
       Open dashboard (opens the app window) / Quit.
-- [ ] **V1** `--version` and the Cargo version say 1.3.0 (today it says 0.1.0).
+- [x] **V1** `--version` and the Cargo version say 1.3.0 (today it says 0.1.0).
 - [ ] Docs updated; all tests and clippy pass on Windows and Linux; a zip tested in an empty folder.
 
 ## Rules for this version

@@ -14,6 +14,7 @@ pub enum ServerCommand {
     Settings,
     NotifyTest,
     Help,
+    Version,
 }
 
 pub const USAGE: &str = "\
@@ -33,7 +34,9 @@ PERSONAL MODE (this PC only, plain HTTP on localhost)
                                         start hidden at every login (and start it now)
     rust-monitor-server --remove-autostart
     rust-monitor-server --settings      create and show the settings file (alert limits)
-    rust-monitor-server --notify-test   show a test pop-up";
+    rust-monitor-server --notify-test   show a test pop-up
+
+    rust-monitor-server --version       show the version";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<ServerCommand, String> {
     let args: Vec<String> = args.into_iter().collect();
@@ -46,6 +49,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<ServerCommand, S
     match args.first().map(String::as_str) {
         None => Ok(ServerCommand::Normal),
         Some("-h" | "--help") => Ok(ServerCommand::Help),
+        Some("-V" | "--version") => single(ServerCommand::Version, "--version"),
         Some("--stop") => single(ServerCommand::Stop, "--stop"),
         Some("--restart") => single(ServerCommand::Restart, "--restart"),
         Some("--open") => single(ServerCommand::Open, "--open"),
@@ -88,6 +92,9 @@ mod tests {
         assert_eq!(p(&["--settings"]), Ok(ServerCommand::Settings));
         assert_eq!(p(&["--notify-test"]), Ok(ServerCommand::NotifyTest));
         assert_eq!(p(&["-h"]), Ok(ServerCommand::Help));
+        assert_eq!(p(&["--version"]), Ok(ServerCommand::Version));
+        assert_eq!(p(&["-V"]), Ok(ServerCommand::Version));
+        assert!(p(&["--version", "--stop"]).is_err());
     }
 
     #[test]

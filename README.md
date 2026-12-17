@@ -9,7 +9,8 @@ For **your own PC** it can also run hidden at every login, show a pop-up when so
 and keep 24 hours of history (`rust-monitor-server --install-autostart`).
 The dashboard shows the **top programs by CPU and by memory** (copies of one program added together),
 and an alert names the program to blame. On Windows you can also just **double-click
-`rust-monitor-app.exe`**: no terminal needed.
+`rust-monitor-app.exe`**: no terminal needed. It opens its own window (not a browser tab) with an icon near
+the clock, a **Disk** page (what fills your drives, read only) and a **Startup** page (what starts at login).
 
 ```
 cargo run --release --bin rust-monitor-server -- --local

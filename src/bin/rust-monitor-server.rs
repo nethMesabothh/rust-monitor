@@ -30,6 +30,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             println!("{USAGE}");
             return Ok(());
         }
+        ServerCommand::Version => {
+            println!("rust-monitor-server {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         ServerCommand::Local { background: true, .. } => return start_background(&dir),
         ServerCommand::Local { quiet, .. } => return run_local(&dir, quiet).await,
         ServerCommand::Stop => {
@@ -232,6 +236,10 @@ async fn run_local(dir: &std::path::Path, quiet: bool) -> Result<(), Box<dyn Err
     local::write_pid(dir)?;
 
     let link = local::dashboard_url(addr, &viewer_token);
+    // "Quit" in the tray menu (or `--stop`) ends the server the same safe way as Ctrl+C.
+    let quit = std::sync::Arc::new(tokio::sync::Notify::new());
+    #[cfg(windows)]
+    let tray = start_tray(dir, link.clone(), state.clone(), quit.clone(), &mut log);
     log.log(&format!("personal mode on http://{addr} (this PC only); settings: {}", local::settings_path(dir).display()));
     if !quiet {
         let open_it = env_nonempty("RUST_MONITOR_NO_BROWSER").is_none();
@@ -245,14 +253,55 @@ async fn run_local(dir: &std::path::Path, quiet: bool) -> Result<(), Box<dyn Err
     }
 
     axum::serve(listener, router(state.clone()).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = quit.notified() => {}
+            }
         })
         .await?;
     state.save_history(&history_file).await?;
+    #[cfg(windows)]
+    if let Some(tray) = tray {
+        tray.close(); // takes the icon out of the tray
+    }
     local::remove_pid(dir);
     log.log("stopped");
     Ok(())
+}
+
+/// The tray icon (Windows): tooltip with the numbers, left click / "Open", "Quit". None if it cannot be created.
+#[cfg(windows)]
+fn start_tray(
+    dir: &std::path::Path,
+    link: String,
+    state: AppState,
+    quit: std::sync::Arc<tokio::sync::Notify>,
+    log: &mut Logger,
+) -> Option<rust_monitor::tray::Tray> {
+    use rust_monitor::tray;
+    if env_nonempty("RUST_MONITOR_NO_TRAY").is_some() {
+        return None; // for tests and scripts
+    }
+    let dir = dir.to_path_buf();
+    let config = tray::Config {
+        status: Box::new(move || tray::tooltip(state.latest_numbers(LOCAL_AGENT_ID), state.active_alerts().len())),
+        open: Box::new(move || match tray::read_app_path(&dir) {
+            // The app window if we know where the app is, otherwise the browser.
+            Some(app) => {
+                let _ = std::process::Command::new(app).spawn();
+            }
+            None => local::open_url(&link),
+        }),
+        quit: Box::new(move || quit.notify_one()),
+    };
+    match tray::Tray::start(config) {
+        Ok(tray) => Some(tray),
+        Err(e) => {
+            log.log(&format!("no tray icon: {e}"));
+            None
+        }
+    }
 }
 
 /// Shows one pop-up when an alert STARTS (see `Watcher`), checked every 5 seconds.

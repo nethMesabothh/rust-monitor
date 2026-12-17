@@ -280,6 +280,12 @@ impl AppState {
         self.inner.local_tools.store(true, Ordering::Relaxed);
     }
 
+    /// (CPU %, memory %) of one machine's latest report: the text of the tray tooltip.
+    pub fn latest_numbers(&self, agent_id: &str) -> Option<(f32, f64)> {
+        let hosts = self.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
+        hosts.get(agent_id).map(|e| (e.report.metrics.cpu_percent, e.report.metrics.mem_percent()))
+    }
+
     pub fn scanner(&self) -> &Scanner {
         &self.inner.scanner
     }

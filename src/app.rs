@@ -84,6 +84,9 @@ pub fn run(dir: &Path, app_exe: &Path, ask: impl FnOnce() -> bool) -> Result<Str
         return Err(format!("the monitor did not start. Look at the log:\n{}", local::log_path(dir).display()));
     }
 
+    // The tray icon of the monitor uses this to start the app ("Open"). Best effort.
+    let _ = fs::write(crate::tray::app_path_file(dir), app_exe.display().to_string());
+
     let token = local::load_or_create_token(dir).map_err(|e| format!("cannot read the login token: {e}"))?;
     Ok(local::dashboard_url(addr, &token))
 }

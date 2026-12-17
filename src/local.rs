@@ -102,6 +102,19 @@ pub fn stop(dir: &Path) -> Result<String, String> {
         remove_pid(dir); // a stale file from a crash or a reboot
         return Ok("it was not running".into());
     };
+    // Polite first: ask its tray to quit. It then saves the history and removes its tray icon.
+    // (Only the tray of THIS process id is asked; other copies on this PC are never touched.)
+    if crate::tray::request_quit(pid) {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(6) {
+            if running_pid(dir).is_none() {
+                remove_pid(dir);
+                return Ok(format!("stopped (process {pid})"));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    // No tray, or it did not react in time: end the process.
     let mut sys = System::new().map_err(|e| e.to_string())?;
     sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
     if let Some(p) = sys.process(Pid::from_u32(pid)) {

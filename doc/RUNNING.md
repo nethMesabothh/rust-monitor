@@ -36,6 +36,11 @@ rust-monitor-server --open                  # open the dashboard (same link ever
 `%APPDATA%\rust-monitor\local\bin`, so rebuilding the project never gets blocked.)
 
 What it does for you:
+- **An icon near the clock** (Windows). Hover: CPU, memory and alerts. Left click opens the app window.
+  Right click: **Open** or **Quit** (Quit saves your history first, then stops the monitor; it starts again at the
+  next login if you chose start at login). If you do not see it, it may be in the hidden-icons arrow next to the clock.
+- **App window** with three tabs: **Machines** (charts, top programs, drives), **Disk** (what fills it: biggest folders
+  and files, read only) and **Startup** (what starts at login; switch your own entries off and on again).
 - **Pop-up** when an alert starts (for example "Disk at 91%"). One per problem, not every few seconds.
 - **24 hours of history**, saved to disk every minute and restored after a restart or reboot.
 - **Your own alert limits**: `rust-monitor-server --settings` creates and shows `settings.json`.
@@ -47,6 +52,7 @@ What it does for you:
 | `--stop` / `--restart` | stop / restart the hidden copy |
 | `--remove-autostart` | stop it and do not start at login any more |
 | `--notify-test` | show a test pop-up |
+| `--version` | show the version |
 
 Files are in `%APPDATA%\rust-monitor\local\` (settings, history, log, saved token).
 

@@ -24,6 +24,7 @@ pub mod settings;
 pub mod startup;
 pub mod system_info;
 pub mod throttle;
+pub mod tray;
 pub mod tls;
 pub mod ui;
 
