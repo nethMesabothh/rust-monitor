@@ -37,6 +37,7 @@ function fakeServer(statuses: object[], startAnswer?: () => Response, deleteAnsw
     if (url === "/api/v1/hosts/local/history") return Response.json([]);
     if (url === "/api/v1/local/info") return Response.json({ startup: false, disk: true, clean: true });
     if (url === "/api/v1/local/update") return new Response("", { status: 404 });
+    if (url === "/api/v1/local/disk") return Response.json({ running: false, root: null, entries_seen: 0, result: null });
     if (url === "/api/v1/local/clean" && !init?.method) return Response.json(statuses[Math.min(get++, statuses.length - 1)]);
     if (url === "/api/v1/local/clean/scan") {
       posts++;
@@ -51,9 +52,10 @@ function fakeServer(statuses: object[], startAnswer?: () => Response, deleteAnsw
 }
 
 async function openCleanTab() {
+  // "Free up space" lives on the Disk page, between the drives and the "what fills my disk" scan
   const view = render(<App initialToken="good" />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Clean" })).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "Clean" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Disk" })).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "Disk" }));
   return view;
 }
 
@@ -62,11 +64,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Clean tab: scan", () => {
+describe("Disk page: free up space (scan)", () => {
   it("says that the scan deletes nothing and that nothing was scanned yet", async () => {
     fakeServer([idle]);
     await openCleanTab();
-    await waitFor(() => expect(screen.getByText(/No scan yet/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Nothing measured yet/)).toBeTruthy());
     expect(screen.getByText(/The scan only measures/)).toBeTruthy();
     expect(screen.getByText(/does not make your PC faster/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Delete/ })).toBeNull(); // nothing to delete before a scan
@@ -75,7 +77,7 @@ describe("Clean tab: scan", () => {
   it("starts a scan only when you press the button, then lists sizes", async () => {
     fakeServer([idle, { running: true, items_seen: 5000, result: null }, { running: false, items_seen: 0, result: result() }]);
     await openCleanTab();
-    await waitFor(() => expect(screen.getByText(/No scan yet/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Nothing measured yet/)).toBeTruthy());
     expect(posts).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "Scan for files I can delete" }));
     await waitFor(() => expect(screen.getByText("Temp files")).toBeTruthy(), { timeout: 5000 });
@@ -93,7 +95,7 @@ describe("Clean tab: scan", () => {
     cleanup();
     fakeServer([idle], () => Response.json({ error: "a scan is already running" }, { status: 409 }));
     await openCleanTab();
-    await waitFor(() => expect(screen.getByText(/No scan yet/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Nothing measured yet/)).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Scan for files I can delete" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/Could not start the scan: a scan is already running/));
   });
@@ -107,7 +109,7 @@ const deleteReport = (over: object = {}) => ({
 });
 const scanned = { running: false, items_seen: 0, result: result(), report: null };
 
-describe("Clean tab: delete", () => {
+describe("Disk page: free up space (delete)", () => {
   it("ticks the safe lines by default, leaves browser and developer caches unticked, and shows the total", async () => {
     fakeServer([scanned]);
     await openCleanTab();

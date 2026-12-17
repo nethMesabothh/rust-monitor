@@ -170,7 +170,7 @@ export function Clean({ token, onAuthError }: Props) {
           )}
         </>
       )}
-      {!result && !running && <p className="empty">No scan yet. Press the button above.</p>}
+      {!result && !running && <p className="empty">Nothing measured yet. Press the button above.</p>}
     </section>
   );
 }

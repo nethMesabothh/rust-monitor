@@ -23,7 +23,11 @@ use serde::Serialize;
 
 use crate::diskscan::{lower_priority, skip_entry};
 
+/// Measuring stops after this long (the sizes are then marked as partial).
 pub const TIME_LIMIT: Duration = Duration::from_secs(90);
+/// Deleting gets longer: a big temp folder (hundreds of thousands of files) takes minutes, and a delete that
+/// stops half way makes the user press it again.
+pub const DELETE_LIMIT: Duration = Duration::from_secs(600);
 const CHECK_EVERY: u64 = 256;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
@@ -551,7 +555,8 @@ struct Shared {
     state: Mutex<State>,
     progress: AtomicU64,
     dirs: Mutex<Option<Dirs>>,
-    limit: Mutex<Duration>,
+    /// Tests can set one limit for both jobs; `None` = the normal limits.
+    limit: Mutex<Option<Duration>>,
 }
 
 #[derive(Clone)]
@@ -566,7 +571,7 @@ impl Default for CleanScanner {
                 state: Mutex::new(State::default()),
                 progress: AtomicU64::new(0),
                 dirs: Mutex::new(None),
-                limit: Mutex::new(TIME_LIMIT),
+                limit: Mutex::new(None),
             }),
         }
     }
@@ -589,7 +594,7 @@ impl CleanScanner {
     }
 
     pub fn use_limit(&self, limit: Duration) {
-        *self.shared.limit.lock().unwrap_or_else(|e| e.into_inner()) = limit;
+        *self.shared.limit.lock().unwrap_or_else(|e| e.into_inner()) = Some(limit);
     }
 
     pub fn status(&self) -> Status {
@@ -621,19 +626,20 @@ impl CleanScanner {
         state.deleting = delete_ids.is_some();
         self.shared.progress.store(0, Ordering::Relaxed);
         let dirs = self.shared.dirs.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(Dirs::from_env);
-        let limit = *self.shared.limit.lock().unwrap_or_else(|e| e.into_inner());
+        let custom = *self.shared.limit.lock().unwrap_or_else(|e| e.into_inner());
+        let (scan_limit, delete_limit) = (custom.unwrap_or(TIME_LIMIT), custom.unwrap_or(DELETE_LIMIT));
         let shared = self.shared.clone();
         let spawned = std::thread::Builder::new().name("clean-job".into()).spawn(move || {
             let _done = Done(shared.clone());
             lower_priority();
             if let Some(ids) = delete_ids {
-                let report = delete(&dirs, &ids, limit, &shared.progress);
+                let report = delete(&dirs, &ids, delete_limit, &shared.progress);
                 let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.report = Some(report);
                 state.deleting = false;
                 shared.progress.store(0, Ordering::Relaxed);
             }
-            let result = scan(&dirs, limit, &shared.progress);
+            let result = scan(&dirs, scan_limit, &shared.progress);
             shared.state.lock().unwrap_or_else(|e| e.into_inner()).last = Some(result);
         });
         if spawned.is_err() {

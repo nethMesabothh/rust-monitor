@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { AuthError, getJson, postJson, type DiskStatus, type Report, type SizeEntry } from "./api";
 import { bytes } from "./format";
+import { Clean } from "./Clean";
 import { Meter } from "./Meter";
 
 interface Props {
   token: string;
   onAuthError: () => void;
+  /** Also show "Free up space" (delete caches and temp files). */
+  clean?: boolean;
 }
 
 const POLL_MS = 1500;
 
 /** Which folders and files use the most space. Shows only: there is no delete button on purpose. */
-export function Disk({ token, onAuthError }: Props) {
+export function Disk({ token, onAuthError, clean = false }: Props) {
   const [status, setStatus] = useState<DiskStatus | null>(null);
   const [drives, setDrives] = useState<Report["metrics"]["drives"]>(undefined);
   const [problem, setProblem] = useState<string | null>(null);
@@ -57,13 +60,9 @@ export function Disk({ token, onAuthError }: Props) {
   const result = status?.result ?? null;
   return (
     <section id="disk">
-      <h2>What fills my disk?</h2>
-      <p className="hint">
-        Looks at folder and file sizes only. It never opens, changes or deletes anything. It runs at the lowest
-        priority, one scan at a time, and stops after 2 minutes.
-      </p>
-
       {drives && drives.length > 0 && (
+        <>
+        <h2>Drives</h2>
         <table className="plain">
           <thead>
             <tr><th>Drive</th><th>Used</th><th>Full</th></tr>
@@ -78,7 +77,17 @@ export function Disk({ token, onAuthError }: Props) {
             ))}
           </tbody>
         </table>
+        </>
       )}
+
+      {/* 1. quick wins you can delete, 2. dig deeper to see what fills the disk */}
+      {clean && <Clean token={token} onAuthError={onAuthError} />}
+
+      <h2>What fills my disk?</h2>
+      <p className="hint">
+        Looks at folder and file sizes only. It never opens, changes or deletes anything. It runs at the lowest
+        priority, one scan at a time, and stops after 2 minutes.
+      </p>
 
       <div className="actions">
         <button type="button" disabled={running} onClick={() => void start("home")}>Scan my user folder</button>
