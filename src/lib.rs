@@ -27,6 +27,7 @@ pub mod system_info;
 pub mod throttle;
 pub mod tray;
 pub mod tls;
+pub mod update;
 pub mod ui;
 
 #[cfg(windows)]

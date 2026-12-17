@@ -68,6 +68,7 @@ struct Inner {
     local_tools: AtomicBool,
     /// The disk helper (only reachable in personal mode).
     scanner: Scanner,
+    updater: crate::update::Updater,
 }
 
 /// Shared state. `Clone` copies one pointer (`Arc`), not the data.
@@ -152,6 +153,7 @@ impl AppState {
                 persist_lock: tokio::sync::Mutex::new(()),
                 local_tools: AtomicBool::new(false),
                 scanner: Scanner::default(),
+                updater: crate::update::Updater::default(),
             }),
         })
     }
@@ -284,6 +286,10 @@ impl AppState {
     pub fn latest_numbers(&self, agent_id: &str) -> Option<(f32, f64)> {
         let hosts = self.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
         hosts.get(agent_id).map(|e| (e.report.metrics.cpu_percent, e.report.metrics.mem_percent()))
+    }
+
+    pub fn updater(&self) -> &crate::update::Updater {
+        &self.inner.updater
     }
 
     pub fn scanner(&self) -> &Scanner {
@@ -719,6 +725,72 @@ mod tests {
             let v: serde_json::Value = r.json().await.unwrap();
             assert!(v["error"].as_str().unwrap().starts_with("Not closed"));
         }
+    }
+
+    /// A stand-in for GitHub: answers with the given release, or 404.
+    async fn fake_github(tag: Option<&'static str>) -> String {
+        let app = axum::Router::new().route(
+            "/latest",
+            axum::routing::get(move || async move {
+                match tag {
+                    Some(t) => Ok(axum::Json(serde_json::json!({
+                        "tag_name": t,
+                        "html_url": format!("https://github.com/nethMesabothh/rust-monitor/releases/tag/{t}"),
+                    }))),
+                    None => Err(StatusCode::NOT_FOUND),
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/latest")
+    }
+
+    #[tokio::test]
+    async fn the_update_check_is_personal_mode_only_and_reports_quietly() {
+        let client = reqwest::Client::new();
+        let get = |base: &str| client.get(format!("{base}/api/v1/local/update")).bearer_auth(VIEWER).send();
+        // normal mode: hidden; personal mode without a token: refused
+        let base = start().await;
+        assert_eq!(get(&base).await.unwrap().status(), 404);
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        let base = start_with(state).await;
+        let r = client.get(format!("{base}/api/v1/local/update")).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+
+        let case = |tag: Option<&'static str>, enabled: bool| async move {
+            let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+            state.enable_local_tools();
+            state.updater().use_api_url(&fake_github(tag).await);
+            state.updater().configure(enabled);
+            let base = start_with(state).await;
+            let v: serde_json::Value = reqwest::Client::new()
+                .get(format!("{base}/api/v1/local/update")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+            let open = reqwest::Client::new()
+                .post(format!("{base}/api/v1/local/update/open")).bearer_auth(VIEWER).send().await.unwrap().status();
+            (v, open)
+        };
+        // an older or equal release: no update, and the open button has nothing to open
+        let (v, open) = case(Some("v0.0.1"), true).await;
+        assert_eq!(v["newer"], false);
+        assert_eq!(v["latest"], "0.0.1");
+        assert_eq!(v["current"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(open, 404);
+        // a newer release
+        let (v, _) = case(Some("v999.0.0"), true).await;
+        assert_eq!(v["newer"], true);
+        assert_eq!(v["latest"], "999.0.0");
+        // GitHub says "not found" (private project): a quiet problem, never an error or a claimed update
+        let (v, open) = case(None, true).await;
+        assert_eq!(v["newer"], false);
+        assert!(v["problem"].as_str().unwrap().contains("private"));
+        assert_eq!(open, 404);
+        // switched off in settings: nothing is asked
+        let (v, _) = case(Some("v999.0.0"), false).await;
+        assert_eq!(v["enabled"], false);
+        assert_eq!(v["newer"], false);
     }
 
     #[tokio::test]

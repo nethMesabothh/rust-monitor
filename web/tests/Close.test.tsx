@@ -35,10 +35,13 @@ function fakeServer(opts: { personal?: boolean; alerts?: object[]; closeAnswer?:
   });
 }
 
-async function openDetail() {
+async function openDetail(personal = true) {
   render(<App initialToken="good" />);
-  await waitFor(() => expect(screen.getByText("ALERT")).toBeTruthy());
-  fireEvent.click(screen.getByText("ALERT").closest("tr")!);
+  if (!personal) {
+    // several-machine mode: pick the machine from the list
+    await waitFor(() => expect(screen.getByText("ALERT")).toBeTruthy());
+    fireEvent.click(screen.getByText("ALERT").closest("tr")!);
+  } // personal mode with one PC: its details open by themselves
   await waitFor(() => expect(screen.getByText("Top programs by CPU")).toBeTruthy());
 }
 
@@ -89,7 +92,7 @@ describe("Close a program", () => {
 
   it("has no Close buttons outside personal mode", async () => {
     fakeServer({ personal: false });
-    await openDetail();
+    await openDetail(false);
     expect(screen.queryByRole("button", { name: /^Close / })).toBeNull();
     expect(screen.queryByLabelText("What is slowing your PC")).toBeNull();
   });

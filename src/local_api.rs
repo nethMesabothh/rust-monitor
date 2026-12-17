@@ -19,6 +19,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/local/disk", get(disk_status))
         .route("/api/v1/local/disk/scan", post(disk_scan))
         .route("/api/v1/local/process/close", post(process_close))
+        .route("/api/v1/local/update", get(update_info))
+        .route("/api/v1/local/update/open", post(update_open))
 }
 
 #[derive(Deserialize)]
@@ -133,5 +135,23 @@ async fn process_close(
         Err(CloseError::NotRunning) => Err(error(StatusCode::NOT_FOUND, "that program is not running any more")),
         Err(CloseError::Unavailable) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "could not read the list of programs")),
         Err(CloseError::Protected(why)) => Err(error(StatusCode::FORBIDDEN, format!("Not closed: {why}."))),
+    }
+}
+
+/// Is a newer version out? (Asks GitHub at most every 6 hours; answers quietly when it cannot.)
+async fn update_info(State(state): State<AppState>) -> Result<Json<crate::update::Info>, ApiError> {
+    require_local(&state)?;
+    Ok(Json(state.updater().check().await))
+}
+
+/// Opens the release page of the newer version in the browser. No address comes from the page.
+async fn update_open(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    require_local(&state)?;
+    match state.updater().page_to_open() {
+        Some(url) => {
+            crate::local::open_url(&url);
+            Ok(StatusCode::NO_CONTENT)
+        }
+        None => Err(error(StatusCode::NOT_FOUND, "there is no newer version")),
     }
 }

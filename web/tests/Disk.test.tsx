@@ -148,9 +148,9 @@ describe("Disk tab", () => {
   it("lists the drives on a machine's detail view too, and copes with older agents", async () => {
     fakeServer({ statuses: [idle] });
     render(<App initialToken="good" />);
-    await waitFor(() => expect(screen.getByText("OK")).toBeTruthy());
-    fireEvent.click(screen.getByText("OK").closest("tr")!);
+    // personal mode with one PC: its details open by themselves (no list to click)
     await waitFor(() => expect(screen.getByText("Drives")).toBeTruthy());
+    expect(screen.queryByText("OK")).toBeNull();
     expect(screen.getByText("C:\\")).toBeTruthy();
     cleanup();
 

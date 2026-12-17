@@ -21,6 +21,8 @@ pub struct Settings {
     pub offline_after_secs: u64,
     /// Show a desktop pop-up when an alert starts.
     pub notifications: bool,
+    /// Look on GitHub once in a while for a newer version (nothing about you is sent).
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             alert_sustain_secs: 60,
             offline_after_secs: 20,
             notifications: true,
+            check_updates: true,
         }
     }
 }
@@ -112,6 +115,7 @@ mod tests {
         assert_eq!(s.alert_disk, 95.0);
         assert_eq!(s.alert_cpu, 90.0);
         assert!(s.notifications);
+        assert!(s.check_updates);
         assert_eq!(s.thresholds().disk, 95.0);
     }
 

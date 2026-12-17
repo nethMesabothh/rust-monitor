@@ -123,3 +123,6 @@ td.act { text-align: right; white-space: nowrap; width: 1%; }
 .helper { border-left: 2px solid var(--bad); padding: .1rem 0 .1rem .9rem; margin: 0 0 1.75rem; }
 .helper p { margin: .35rem 0; }
 .helper .closing { justify-content: flex-start; }
+
+/* "a newer version is out" */
+.update { margin: .75rem 0 0; font-size: .85rem; color: var(--text); border-left: 2px solid var(--accent); padding-left: .75rem; }

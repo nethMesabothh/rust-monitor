@@ -154,7 +154,17 @@ export async function postJson<T>(path: string, token: string, body: unknown): P
     }
     throw new Error(text);
   }
+  if (res.status === 204) return undefined as T; // nothing to read
   return (await res.json()) as T;
+}
+
+/** Is a newer version out? `problem` is quiet: the page shows nothing for it. */
+export interface UpdateInfo {
+  current: string;
+  latest: string | null;
+  newer: boolean;
+  enabled: boolean;
+  problem: string | null;
 }
 
 /** What the server answers after a close request (counts of programs). */

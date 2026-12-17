@@ -209,6 +209,7 @@ async fn run_local(dir: &std::path::Path, quiet: bool) -> Result<(), Box<dyn Err
     // The built-in agent feeds the server's memory directly: no HTTP, no token to carry around.
     let info = SystemInfo::collect();
     state.ensure_local_agent(LOCAL_AGENT_ID, &info.hostname);
+    state.updater().configure(settings.check_updates);
     state.enable_local_tools(); // personal mode: the startup list (and later the disk helper) are allowed
     let history_file = local::history_path(dir);
     match state.load_history(&history_file) {

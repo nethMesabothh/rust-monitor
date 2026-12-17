@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { AuthError, getJson, type AlertRow, type HostSummary, type LocalInfo } from "./api";
+import { AuthError, getJson, postJson, type AlertRow, type HostSummary, type LocalInfo, type UpdateInfo } from "./api";
 import { Detail } from "./Detail";
 import { Disk } from "./Disk";
 import { age } from "./format";
@@ -20,6 +20,7 @@ export default function App({ initialToken = null }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   // Personal-mode tools (null = not offered; the call is a 404 in multi-machine mode).
   const [tools, setTools] = useState<LocalInfo | null>(null);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const opened = useRef(false);
   const [tab, setTab] = useState<"machines" | "startup" | "disk">("machines");
   const [message, setMessage] = useState<{ text: string; error: boolean }>({
@@ -77,6 +78,21 @@ export default function App({ initialToken = null }: Props) {
     };
   }, [token]);
 
+  // Personal mode: is a newer version out? (asked once; the server asks GitHub at most every 6 hours)
+  useEffect(() => {
+    if (!token || !tools) {
+      setUpdate(null);
+      return;
+    }
+    let stopped = false;
+    getJson<UpdateInfo>("/api/v1/local/update", token)
+      .then((u) => !stopped && setUpdate(u))
+      .catch(() => !stopped && setUpdate(null)); // the update note is optional: never an error
+    return () => {
+      stopped = true;
+    };
+  }, [token, tools]);
+
   // A machine that was revoked disappears from the list: close its detail view.
   useEffect(() => {
     if (hosts && selected && !hosts.some((h) => h.agent_id === selected)) setSelected(null);
@@ -117,6 +133,16 @@ export default function App({ initialToken = null }: Props) {
         {message.text}
       </p>
 
+      {update?.newer && (
+        <p className="update">
+          Version {update.latest} is out (you have {update.current}).{" "}
+          <button type="button" className="small"
+            onClick={() => void postJson("/api/v1/local/update/open", token!, {}).catch(() => undefined)}>
+            Open the download page
+          </button>
+        </p>
+      )}
+
       {token && tools && (tools.startup || tools.disk) && (
         <nav className="tabs" aria-label="Pages">
           <button type="button" aria-current={tab === "machines" ? "page" : undefined} onClick={() => setTab("machines")}>
@@ -151,6 +177,8 @@ export default function App({ initialToken = null }: Props) {
             </ul>
           </section>
 
+          {/* Personal mode with one PC: its details are already open, so the list would only repeat them. */}
+          {!(tools && hosts.length === 1) && (
           <section>
             <h2>Machines <small>click one for charts</small></h2>
             <table>
@@ -186,6 +214,7 @@ export default function App({ initialToken = null }: Props) {
               </tbody>
             </table>
           </section>
+          )}
         </>
       )}
 
