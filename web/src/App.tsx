@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthError, getJson, type AlertRow, type HostSummary, type LocalInfo } from "./api";
 import { Detail } from "./Detail";
 import { Disk } from "./Disk";
@@ -20,6 +20,7 @@ export default function App({ initialToken = null }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   // Personal-mode tools (null = not offered; the call is a 404 in multi-machine mode).
   const [tools, setTools] = useState<LocalInfo | null>(null);
+  const opened = useRef(false);
   const [tab, setTab] = useState<"machines" | "startup" | "disk">("machines");
   const [message, setMessage] = useState<{ text: string; error: boolean }>({
     text: "Paste the viewer token printed by the server. It stays in this page's memory only and is never saved.",
@@ -81,6 +82,14 @@ export default function App({ initialToken = null }: Props) {
     if (hosts && selected && !hosts.some((h) => h.agent_id === selected)) setSelected(null);
   }, [hosts, selected]);
 
+  // Personal mode has one PC: open its charts straight away.
+  useEffect(() => {
+    if (tools && hosts && hosts.length === 1 && selected === null && !opened.current) {
+      opened.current = true;
+      setSelected(hosts[0].agent_id);
+    }
+  }, [tools, hosts, selected]);
+
   const submit = (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
     const form = ev.currentTarget;
@@ -89,17 +98,17 @@ export default function App({ initialToken = null }: Props) {
     if (typeof value === "string" && value.trim()) setToken(value.trim());
   };
 
-  const online = hosts?.filter((h) => h.status !== "offline").length ?? 0;
-
   return (
     <>
       <header>
         <h1>Rust Monitor</h1>
-        <form onSubmit={submit}>
-          <label htmlFor="token">Viewer token</label>
-          <input id="token" name="token" type="password" autoComplete="off" required placeholder="paste the viewer token" />
-          <button type="submit">Connect</button>
-        </form>
+        {!token && (
+          <form onSubmit={submit}>
+            <label htmlFor="token">Viewer token</label>
+            <input id="token" name="token" type="password" autoComplete="off" required placeholder="paste the viewer token" />
+            <button type="submit">Connect</button>
+          </form>
+        )}
       </header>
 
       {/* Only problems are announced to screen readers. The "Updated 9:33:15" text changes
@@ -131,14 +140,7 @@ export default function App({ initialToken = null }: Props) {
 
       {hosts && tab === "machines" && (
         <>
-          <section className="cards">
-            <div className="card"><span className="num">{hosts.length}</span><span className="lbl">machines</span></div>
-            <div className="card"><span className="num">{online}</span><span className="lbl">online</span></div>
-            <div className="card"><span className="num">{alerts.length}</span><span className="lbl">active alerts</span></div>
-          </section>
-
           <section>
-            <h2>Alerts</h2>
             <ul id="alerts">
               {alerts.length === 0 && <li className="none">No active alerts.</li>}
               {alerts.map((a, i) => (
@@ -150,7 +152,7 @@ export default function App({ initialToken = null }: Props) {
           </section>
 
           <section>
-            <h2>Machines <small>(click one for charts)</small></h2>
+            <h2>Machines <small>click one for charts</small></h2>
             <table>
               <thead>
                 <tr><th>Status</th><th>Machine</th><th>OS</th><th>CPU</th><th>Memory</th><th>Disk</th><th>Last seen</th></tr>

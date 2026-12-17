@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AuthError, getJson, type ProcessInfo, type Report, type Sample } from "./api";
 import { Chart } from "./Chart";
 import { Meter } from "./Meter";
-import { bytes, duration, percent, rate } from "./format";
+import { bytes, duration, level, percent, rate } from "./format";
 
 interface Props {
   agentId: string;
@@ -61,6 +61,11 @@ export function Detail({ agentId, token, onAuthError }: Props) {
         {duration(i.uptime_secs)} | RAM {bytes(m.mem_used)} of {bytes(m.mem_total)} | disk {bytes(m.disk_used)} of{" "}
         {bytes(m.disk_total)}
       </p>
+      <div className="stats">
+        <Stat label="CPU" value={m.cpu_percent} />
+        <Stat label="Memory" value={m.mem_total > 0 ? (m.mem_used * 100) / m.mem_total : 0} />
+        <Stat label="Disk" value={m.disk_total > 0 ? (m.disk_used * 100) / m.disk_total : 0} />
+      </div>
       <div className="charts">
         <Chart title="CPU" samples={samples} max={100} fmtAxis={percent}
           series={[{ label: "CPU", key: "cpu", cls: "s0", fmt: percent }]} />
@@ -96,6 +101,16 @@ export function Detail({ agentId, token, onAuthError }: Props) {
       <Programs title="Top programs by CPU" programs={m.top_processes} />
       <Programs title="Top programs by memory" programs={m.top_memory ?? []} />
     </section>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="stat">
+      <span className="big">{Math.round(value)}<small>%</small></span>
+      <span className="lbl">{label}</span>
+      <span className="track"><span className={`fill ${level(value)}`} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></span>
+    </div>
   );
 }
 

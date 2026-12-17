@@ -145,7 +145,7 @@ describe("App", () => {
     });
     render(<App initialToken="good" />);
     await waitFor(() => expect(screen.getByText(/Cannot reach the server: Failed to fetch/)).toBeTruthy());
-    expect(screen.getByLabelText("Viewer token")).toBeTruthy();
+    expect(screen.queryByLabelText("Viewer token")).toBeNull(); // logged in: the token box is hidden
   });
 
   it("announces only problems to screen readers, not the routine 'Updated' line", async () => {

@@ -55,8 +55,8 @@ export function Startup({ token, onAuthError }: Props) {
     <section id="startup">
       <h2>Starts at login <small>({on} on of {list.entries.length})</small></h2>
       <p className="hint">
-        Turning an entry off only stops it from starting at login. Nothing is deleted, and you can turn it on again.
-        Scheduled tasks and services are not listed here.
+        Green "On" means it starts when you log in. Grey "Off" means it does not. Click the switch to change it.
+        Nothing is deleted, and you can switch it back. Scheduled tasks and services are not listed here.
       </p>
       {problem && <p role="alert" className="error">{problem}</p>}
       <table className="plain">
@@ -72,9 +72,12 @@ export function Startup({ token, onAuthError }: Props) {
               <td>{e.source}</td>
               <td>
                 {e.can_toggle ? (
-                  <button type="button" disabled={busy === e.id} onClick={() => void toggle(e)}
+                  <button type="button" className={`switch ${e.enabled ? "on" : "off"}`} disabled={busy === e.id}
+                    onClick={() => void toggle(e)}
+                    title={e.enabled ? "Starts at login. Click to stop it." : "Does not start at login. Click to start it."}
                     aria-label={`${e.enabled ? "Turn off" : "Turn on"} ${e.name}`}>
-                    {e.enabled ? "On: turn off" : "Off: turn on"}
+                    <span className="knob" aria-hidden="true" />
+                    <span className="state">{e.enabled ? "On" : "Off"}</span>
                   </button>
                 ) : (
                   <span title={e.note ?? ""}>{e.enabled ? "On" : "Off"}{e.note ? " (locked)" : ""}</span>
