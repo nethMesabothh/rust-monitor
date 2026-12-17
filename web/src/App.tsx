@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { AuthError, getJson, type AlertRow, type HostSummary } from "./api";
+import { AuthError, getJson, type AlertRow, type HostSummary, type LocalInfo } from "./api";
 import { Detail } from "./Detail";
 import { age } from "./format";
 import { Meter } from "./Meter";
+import { Startup } from "./Startup";
 
 const REFRESH_MS = 2000;
 
@@ -16,6 +17,9 @@ export default function App({ initialToken = null }: Props) {
   const [hosts, setHosts] = useState<HostSummary[] | null>(null);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  // Personal-mode tools (null = not offered; the call is a 404 in multi-machine mode).
+  const [tools, setTools] = useState<LocalInfo | null>(null);
+  const [tab, setTab] = useState<"machines" | "startup">("machines");
   const [message, setMessage] = useState<{ text: string; error: boolean }>({
     text: "Paste the viewer token printed by the server. It stays in this page's memory only and is never saved.",
     error: false,
@@ -56,6 +60,21 @@ export default function App({ initialToken = null }: Props) {
     };
   }, [token, onAuthError]);
 
+  useEffect(() => {
+    if (!token) {
+      setTools(null);
+      setTab("machines");
+      return;
+    }
+    let stopped = false;
+    getJson<LocalInfo>("/api/v1/local/info", token)
+      .then((info) => !stopped && setTools(info))
+      .catch(() => !stopped && setTools(null)); // not offered: no tabs
+    return () => {
+      stopped = true;
+    };
+  }, [token]);
+
   // A machine that was revoked disappears from the list: close its detail view.
   useEffect(() => {
     if (hosts && selected && !hosts.some((h) => h.agent_id === selected)) setSelected(null);
@@ -88,7 +107,20 @@ export default function App({ initialToken = null }: Props) {
         {message.text}
       </p>
 
-      {hosts && (
+      {token && tools?.startup && (
+        <nav className="tabs" aria-label="Pages">
+          <button type="button" aria-current={tab === "machines" ? "page" : undefined} onClick={() => setTab("machines")}>
+            Machines
+          </button>
+          <button type="button" aria-current={tab === "startup" ? "page" : undefined} onClick={() => setTab("startup")}>
+            Startup
+          </button>
+        </nav>
+      )}
+
+      {token && tools?.startup && tab === "startup" && <Startup token={token} onAuthError={onAuthError} />}
+
+      {hosts && tab === "machines" && (
         <>
           <section className="cards">
             <div className="card"><span className="num">{hosts.length}</span><span className="lbl">machines</span></div>
@@ -146,7 +178,7 @@ export default function App({ initialToken = null }: Props) {
         </>
       )}
 
-      {token && selected && <Detail agentId={selected} token={token} onAuthError={onAuthError} />}
+      {token && selected && tab === "machines" && <Detail agentId={selected} token={token} onAuthError={onAuthError} />}
     </>
   );
 }

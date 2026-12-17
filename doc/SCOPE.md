@@ -48,8 +48,8 @@ Not part of v1.2: see the new rows in "Parked" (disk helper, startup list, batte
 | A1 ✔ | Real app window (own icon, no address bar) showing the dashboard | Double-click opens it; closing it leaves the monitor running |
 | A2 ✔ | Only one window; a second start brings it to the front | No duplicates |
 | A3 ✔ | If WebView2 is missing, fall back to the browser with a message | Message explains why |
-| S1 | Startup list: what starts at login | Page lists name, command, source, on/off |
-| S2 | Switch a per-user startup entry off/on | Reversible; same flag Task Manager uses |
+| S1 ✔ | Startup list: what starts at login | Page lists name, command, source, on/off |
+| S2 ✔ | Switch a per-user startup entry off/on | Reversible; same flag Task Manager uses |
 | D1 | Drives shown one by one | Each drive used / total on the page |
 | D2 | Disk scan: biggest folders and files (shows only, never deletes) | Button works; time limit; low priority |
 | R1 | Tray icon with tooltip and Open / Quit menu | Icon appears; Quit saves history and stops |

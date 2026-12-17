@@ -3,7 +3,10 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -60,6 +63,8 @@ struct Inner {
     throttle: Mutex<Throttle>,
     /// Makes sure two saves never run at the same time.
     persist_lock: tokio::sync::Mutex<()>,
+    /// Personal mode: the pages that show program and file names (`local_api`) are switched on.
+    local_tools: AtomicBool,
 }
 
 /// Shared state. `Clone` copies one pointer (`Arc`), not the data.
@@ -142,6 +147,7 @@ impl AppState {
                 registry_path,
                 throttle: Mutex::new(Throttle::default()),
                 persist_lock: tokio::sync::Mutex::new(()),
+                local_tools: AtomicBool::new(false),
             }),
         })
     }
@@ -264,6 +270,16 @@ impl AppState {
         all
     }
 
+    /// Personal mode only: switches on the pages that show program and file names.
+    /// Without this call they answer 404.
+    pub fn enable_local_tools(&self) {
+        self.inner.local_tools.store(true, Ordering::Relaxed);
+    }
+
+    pub fn local_tools_enabled(&self) -> bool {
+        self.inner.local_tools.load(Ordering::Relaxed)
+    }
+
     /// For `--local` mode: a registered agent with a FIXED id, so its saved history
     /// finds its way back after a restart. Its secret is thrown away at once, so nobody
     /// can ever log in as this agent over HTTP: it feeds the server directly instead.
@@ -341,6 +357,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/hosts/{agent_id}", get(get_host))
         .route("/api/v1/hosts/{agent_id}/history", get(get_history))
         .route("/api/v1/alerts", get(list_alerts))
+        .merge(crate::local_api::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_viewer));
 
     let admin_routes = Router::new()
@@ -586,6 +603,75 @@ mod tests {
 
     async fn start() -> String {
         start_with(AppState::new(ADMIN, VIEWER, None).unwrap()).await
+    }
+
+    #[tokio::test]
+    async fn personal_tools_are_hidden_outside_personal_mode() {
+        let base = start().await; // normal (multi-machine) mode
+        let client = reqwest::Client::new();
+        for path in ["/api/v1/local/info", "/api/v1/local/startup"] {
+            let r = client.get(format!("{base}{path}")).bearer_auth(VIEWER).send().await.unwrap();
+            assert_eq!(r.status(), 404, "{path}");
+        }
+        let r = client
+            .post(format!("{base}/api/v1/local/startup/toggle"))
+            .bearer_auth(VIEWER)
+            .json(&serde_json::json!({ "id": "user-run:x", "enabled": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn personal_tools_need_the_viewer_token_even_in_personal_mode() {
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        let base = start_with(state).await;
+        let client = reqwest::Client::new();
+        let get = |path: &'static str| client.get(format!("{base}{path}"));
+        assert_eq!(get("/api/v1/local/info").send().await.unwrap().status(), 401, "no token");
+        assert_eq!(get("/api/v1/local/info").bearer_auth("wrong").send().await.unwrap().status(), 401);
+        assert_eq!(get("/api/v1/local/startup").bearer_auth(ADMIN).send().await.unwrap().status(), 401, "admin key is not a viewer token");
+        let toggle = client
+            .post(format!("{base}/api/v1/local/startup/toggle"))
+            .json(&serde_json::json!({ "id": "user-run:x", "enabled": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(toggle.status(), 401);
+    }
+
+    #[tokio::test]
+    async fn personal_mode_serves_the_startup_list_and_checks_switch_requests() {
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        let base = start_with(state).await;
+        let client = reqwest::Client::new();
+
+        let info: serde_json::Value =
+            client.get(format!("{base}/api/v1/local/info")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(info["startup"], cfg!(windows));
+
+        let list = client.get(format!("{base}/api/v1/local/startup")).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(list.status(), 200);
+        let list: serde_json::Value = list.json().await.unwrap();
+        assert_eq!(list["supported"], cfg!(windows));
+        assert!(list["entries"].is_array());
+
+        let toggle = |body: serde_json::Value| {
+            client.post(format!("{base}/api/v1/local/startup/toggle")).bearer_auth(VIEWER).json(&body).send()
+        };
+        // an id that is not in the list is refused (it never becomes a registry path)
+        let r = toggle(serde_json::json!({ "id": "user-run:definitely-not-there-4711", "enabled": false })).await.unwrap();
+        assert_eq!(r.status(), 404);
+        let r = toggle(serde_json::json!({ "id": "..\\..\\x", "enabled": false })).await.unwrap();
+        assert_eq!(r.status(), 404);
+        // unknown fields and a missing field are rejected
+        let r = toggle(serde_json::json!({ "id": "a", "enabled": true, "extra": 1 })).await.unwrap();
+        assert!(r.status().is_client_error());
+        let r = toggle(serde_json::json!({ "id": "a" })).await.unwrap();
+        assert!(r.status().is_client_error());
     }
 
     async fn enroll(client: &reqwest::Client, base: &str, hostname: &str) -> RegisterResponse {

@@ -81,3 +81,44 @@ export async function getJson<T>(path: string, token: string): Promise<T> {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as T;
 }
+
+/** Which personal-mode tools this server offers (the call is a 404 in multi-machine mode). */
+export interface LocalInfo {
+  startup: boolean;
+}
+
+export interface StartupEntry {
+  id: string;
+  name: string;
+  command: string;
+  source: string;
+  enabled: boolean;
+  can_toggle: boolean;
+  note: string | null;
+}
+
+export interface StartupList {
+  supported: boolean;
+  entries: StartupEntry[];
+}
+
+/** POST JSON with the viewer token. The server's `{"error": "..."}` text becomes the Error message. */
+export async function postJson<T>(path: string, token: string, body: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) throw new AuthError();
+  if (!res.ok) {
+    let text = `The server answered ${res.status}.`;
+    try {
+      const j = (await res.json()) as { error?: string };
+      if (j.error) text = j.error;
+    } catch {
+      // keep the generic text
+    }
+    throw new Error(text);
+  }
+  return (await res.json()) as T;
+}

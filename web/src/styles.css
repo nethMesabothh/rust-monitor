@@ -64,3 +64,21 @@ tbody tr:hover, tbody tr.selected { background: color-mix(in srgb, var(--c0) 10%
 .chart circle { fill: currentColor; }
 .empty { color: var(--muted); }
 td.num-cell { font-variant-numeric: tabular-nums; }
+
+/* tabs (personal mode) */
+.tabs { display: flex; gap: .4rem; margin: .75rem 0 .25rem; }
+.tabs button[aria-current="page"] { border-color: var(--c0); background: color-mix(in srgb, var(--c0) 14%, var(--panel)); font-weight: 600; }
+
+/* startup list */
+.hint { color: var(--muted); font-size: .85rem; margin: .25rem 0 .75rem; }
+td .hint { margin: .25rem 0 0; }
+table.plain { table-layout: fixed; }
+table.plain tbody tr { cursor: default; }
+table.plain tbody tr:hover { background: transparent; }
+table.plain th:nth-child(1) { width: 24%; }
+table.plain th:nth-child(2) { width: 30%; }
+table.plain th:nth-child(3) { width: 18%; }
+table.plain th:nth-child(4) { width: 28%; }
+table.plain td { overflow-wrap: anywhere; }
+td.cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; color: var(--muted); }
+table.plain button { white-space: nowrap; }
