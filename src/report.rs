@@ -7,6 +7,8 @@ use crate::system_info::SystemInfo;
 
 const MAX_HOSTNAME_LEN: usize = 253;
 const MAX_PROCESSES: usize = 50;
+/// Text fields (OS name, process name, ...). Real values are far shorter.
+const MAX_TEXT_LEN: usize = 256;
 
 /// What the agent sends to the server: one JSON object per sample.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +36,23 @@ impl Report {
         if self.metrics.top_processes.len() > MAX_PROCESSES {
             return Err("too many processes");
         }
+
+        // Without these limits one registered agent could fill the server's memory.
+        let i = &self.info;
+        let texts = [&i.os_name, &i.os_version, &i.kernel_version, &i.cpu_arch]
+            .into_iter()
+            .chain(self.metrics.top_processes.iter().map(|p| &p.name));
+        if texts.into_iter().any(|t| t.len() > MAX_TEXT_LEN) {
+            return Err("a text field is too long");
+        }
+
+        let m = &self.metrics;
+        let numbers = [m.cpu_percent as f64, m.net_rx_per_sec, m.net_tx_per_sec]
+            .into_iter()
+            .chain(m.top_processes.iter().map(|p| p.cpu_percent as f64));
+        if numbers.into_iter().any(|n| !n.is_finite()) {
+            return Err("numbers must be finite");
+        }
         Ok(())
     }
 }
@@ -44,4 +63,72 @@ pub fn validate_hostname(host: &str) -> Result<(), &'static str> {
         return Err("hostname must be 1..=253 bytes");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{Metrics, ProcessInfo};
+
+    fn report() -> Report {
+        let info = SystemInfo {
+            hostname: "H".into(),
+            os_name: "OS".into(),
+            os_version: "1".into(),
+            kernel_version: "1".into(),
+            cpu_arch: "x".into(),
+            uptime_secs: 1,
+        };
+        let metrics = Metrics {
+            cpu_percent: 1.0,
+            logical_cores: 1,
+            mem_used: 1,
+            mem_total: 2,
+            disk_used: 1,
+            disk_total: 2,
+            net_rx_per_sec: 0.0,
+            net_tx_per_sec: 0.0,
+            top_processes: vec![ProcessInfo { pid: 1, name: "a.exe".into(), cpu_percent: 1.0, memory: 1 }],
+        };
+        Report::new(&info, &metrics)
+    }
+
+    #[test]
+    fn a_normal_report_is_valid() {
+        assert_eq!(report().validate(), Ok(()));
+    }
+
+    #[test]
+    fn every_text_field_is_limited() {
+        let long = "x".repeat(MAX_TEXT_LEN + 1);
+        let cases: [fn(&mut Report, String); 5] = [
+            |r, s| r.info.os_name = s,
+            |r, s| r.info.os_version = s,
+            |r, s| r.info.kernel_version = s,
+            |r, s| r.info.cpu_arch = s,
+            |r, s| r.metrics.top_processes[0].name = s,
+        ];
+        for (i, set) in cases.iter().enumerate() {
+            let mut r = report();
+            set(&mut r, long.clone());
+            assert_eq!(r.validate(), Err("a text field is too long"), "field #{i}");
+            set(&mut r, "x".repeat(MAX_TEXT_LEN));
+            assert_eq!(r.validate(), Ok(()), "field #{i} at the limit");
+        }
+    }
+
+    #[test]
+    fn non_finite_numbers_are_rejected() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut r = report();
+            r.metrics.net_rx_per_sec = bad;
+            assert_eq!(r.validate(), Err("numbers must be finite"));
+        }
+        let mut r = report();
+        r.metrics.cpu_percent = f32::NAN;
+        assert!(r.validate().is_err());
+        let mut r = report();
+        r.metrics.top_processes[0].cpu_percent = f32::INFINITY;
+        assert!(r.validate().is_err());
+    }
 }

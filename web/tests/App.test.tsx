@@ -128,4 +128,16 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByText(/Cannot reach the server: Failed to fetch/)).toBeTruthy());
     expect(screen.getByLabelText("Viewer token")).toBeTruthy();
   });
+
+  it("announces only problems to screen readers, not the routine 'Updated' line", async () => {
+    fakeServer("good");
+    render(<App initialToken="good" />);
+    await waitFor(() => expect(screen.getByText(/^Updated /)).toBeTruthy());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    cleanup();
+
+    render(<App initialToken="bad" />);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Wrong or expired viewer token."));
+  });
 });

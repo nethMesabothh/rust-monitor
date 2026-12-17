@@ -13,8 +13,8 @@ use rust_monitor::{
     tls::ensure_self_signed,
 };
 
-const ADMIN: &str = "admin-e2e";
-const VIEWER: &str = "viewer-e2e";
+const ADMIN: &str = "admin-e2e-key-0123456789";
+const VIEWER: &str = "viewer-e2e-key-0123456789";
 
 fn temp_dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!("rm-e2e-{}", random_hex(6)));

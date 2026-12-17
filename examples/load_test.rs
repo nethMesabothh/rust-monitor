@@ -54,7 +54,7 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (admin, viewer) = ("load-admin", "load-viewer");
+    let (admin, viewer) = ("load-admin-key-0123456789", "load-viewer-key-0123456789");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let app = router(AppState::new(admin, viewer, None)?);

@@ -22,6 +22,8 @@ use crate::history::{History, Sample};
 use crate::report::{Report, validate_hostname};
 
 const MAX_AGENTS: usize = 10_000;
+/// Shorter keys are too easy to guess: nothing limits how often someone may try.
+pub const MIN_KEY_LEN: usize = 16;
 const MAX_BODY_BYTES: usize = 256 * 1024;
 
 /// What the server remembers about a registered agent. Note: no token here,
@@ -110,6 +112,18 @@ impl AppState {
         registry_path: Option<PathBuf>,
         thresholds: Thresholds,
     ) -> io::Result<Self> {
+        if admin_key.len() < MIN_KEY_LEN || viewer_token.len() < MIN_KEY_LEN {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("the admin key and the viewer token must each be at least {MIN_KEY_LEN} characters"),
+            ));
+        }
+        if admin_key == viewer_token {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the admin key and the viewer token must be different",
+            ));
+        }
         let agents: HashMap<String, AgentRecord> = match &registry_path {
             Some(p) if p.exists() => {
                 // A damaged registry is an error, never silently "no agents".
@@ -181,12 +195,20 @@ impl AppState {
     }
 
     /// Stores one report for an agent that is ALREADY authenticated by the caller.
-    pub fn ingest(&self, agent_id: &str, report: Report) -> Result<(), &'static str> {
-        report.validate()?;
+    pub fn ingest(&self, agent_id: &str, report: Report) -> Result<(), IngestError> {
+        report.validate().map_err(IngestError::Invalid)?;
         let now = Instant::now();
         let unix = unix_secs();
         let th = &self.inner.thresholds;
 
+        // Check "still registered" and store under the SAME read lock on `agents`.
+        // `revoke` needs the write lock, so it cannot slip in between our check and our store:
+        // a revoked agent can never reappear as a ghost machine.
+        // (Lock order is always agents -> hosts, and nothing holds both for writing.)
+        let agents = self.inner.agents.read().unwrap_or_else(|e| e.into_inner());
+        if !agents.contains_key(agent_id) {
+            return Err(IngestError::UnknownAgent);
+        }
         let mut hosts = self.inner.hosts.write().unwrap_or_else(|e| e.into_inner());
         // Keyed by the authenticated id, not by the hostname the agent claims.
         let entry = hosts.entry(agent_id.to_string()).or_insert_with(|| Entry {
@@ -199,8 +221,18 @@ impl AppState {
         entry.tracker.update(now, &report.metrics, th);
         entry.report = report;
         entry.received = now;
+        drop(hosts);
+        drop(agents);
         Ok(())
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum IngestError {
+    /// The report itself is not acceptable.
+    Invalid(&'static str),
+    /// The agent was revoked (or never existed).
+    UnknownAgent,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -310,7 +342,8 @@ async fn post_metrics(
 ) -> StatusCode {
     match state.ingest(&agent_id, report) {
         Ok(()) => StatusCode::NO_CONTENT,
-        Err(_) => StatusCode::BAD_REQUEST,
+        Err(IngestError::Invalid(_)) => StatusCode::BAD_REQUEST,
+        Err(IngestError::UnknownAgent) => StatusCode::UNAUTHORIZED,
     }
 }
 
@@ -699,5 +732,48 @@ mod tests {
         assert!(!html.contains("<script>"), "no inline scripts: the CSP would block them");
         let js = reqwest::get(format!("{base}/app.js")).await.unwrap().text().await.unwrap();
         assert!(js.len() > 10_000, "app.js looks empty: run `npm run build` in web/");
+    }
+
+    #[tokio::test]
+    async fn revoked_agent_cannot_come_back_as_a_ghost() {
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        let base = start_with(state.clone()).await;
+        let c = reqwest::Client::new();
+        let agent = state.add_agent("H").unwrap();
+        state.ingest(&agent.agent_id, sample("H")).unwrap();
+        c.delete(format!("{base}/api/v1/agents/{}", agent.agent_id)).bearer_auth(ADMIN).send().await.unwrap();
+
+        // A report that had already passed authentication when the revoke happened:
+        assert_eq!(state.ingest(&agent.agent_id, sample("H")), Err(IngestError::UnknownAgent));
+        let list: Vec<serde_json::Value> =
+            c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert!(list.is_empty(), "no ghost machine may appear");
+    }
+
+    #[tokio::test]
+    async fn weak_or_identical_keys_are_refused() {
+        let ok = "0123456789abcdef"; // exactly MIN_KEY_LEN
+        assert!(AppState::new(ok, "fedcba9876543210", None).is_ok());
+        for (admin, viewer) in [("1", "fedcba9876543210"), (ok, "short"), ("", ""), ("0123456789abcde", ok)] {
+            let e = AppState::new(admin, viewer, None).err().expect("must refuse");
+            assert!(e.to_string().contains("at least 16"), "{admin:?}/{viewer:?}: {e}");
+        }
+        let e = AppState::new(ok, ok, None).err().expect("identical keys must be refused");
+        assert!(e.to_string().contains("different"));
+    }
+
+    #[tokio::test]
+    async fn oversized_text_fields_are_rejected_over_http() {
+        let base = start().await;
+        let c = reqwest::Client::new();
+        let agent = enroll(&c, &base, "PC").await;
+        let mut r = sample("PC");
+        r.info.os_name = "x".repeat(257);
+        let resp = c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&r).send().await.unwrap();
+        assert_eq!(resp.status(), 400);
+        let mut r = sample("PC");
+        r.info.os_name = "x".repeat(256); // exactly at the limit is fine
+        let resp = c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&r).send().await.unwrap();
+        assert_eq!(resp.status(), 204);
     }
 }

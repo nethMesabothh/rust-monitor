@@ -65,11 +65,10 @@ fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Seconds since 1970 -> "2026-12-17T09:03:30Z" (UTC), without a date library.
+/// Seconds since 1970 -> (year, month, day) in UTC, without a date library.
 /// Uses the well-known "civil from days" algorithm by Howard Hinnant.
-pub fn utc_stamp(secs: u64) -> String {
+pub fn civil_date(secs: u64) -> (i64, i64, i64) {
     let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097); // day of era
@@ -79,6 +78,13 @@ pub fn utc_stamp(secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// Seconds since 1970 -> "2026-12-17T09:03:30Z" (UTC).
+pub fn utc_stamp(secs: u64) -> String {
+    let (year, month, day) = civil_date(secs);
+    let rem = secs % 86_400;
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         rem / 3600,

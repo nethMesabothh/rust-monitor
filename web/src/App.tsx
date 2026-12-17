@@ -82,7 +82,11 @@ export default function App({ initialToken = null }: Props) {
         </form>
       </header>
 
-      <p id="status" role="status" className={message.error ? "error" : ""}>{message.text}</p>
+      {/* Only problems are announced to screen readers. The "Updated 9:33:15" text changes
+          every 2 seconds and must not be read out each time. */}
+      <p id="status" role={message.error ? "alert" : undefined} className={message.error ? "error" : ""}>
+        {message.text}
+      </p>
 
       {hosts && (
         <>

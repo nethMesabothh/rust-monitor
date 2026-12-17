@@ -51,7 +51,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let admin_key = key("RUST_MONITOR_ADMIN_KEY");
     let viewer_token = key("RUST_MONITOR_VIEWER_TOKEN");
 
-    let state = AppState::new(&admin_key, &viewer_token, Some(data.join("agents.json")))?;
+    // `to_string()` so the message prints as plain text instead of a debug dump.
+    let state = AppState::new(&admin_key, &viewer_token, Some(data.join("agents.json")))
+        .map_err(|e| format!("{e} (variables RUST_MONITOR_ADMIN_KEY and RUST_MONITOR_VIEWER_TOKEN)"))?;
     let app = router(state);
 
     let handle = Handle::new();
@@ -107,6 +109,9 @@ fn print_banner(
     }
     if let Some(cert) = cert {
         println!("\nCertificate for agents (RUST_MONITOR_CA_CERT): {}", cert.display());
+        if let Some(warning) = rust_monitor::tls::expiry_warning(cert) {
+            println!("WARNING: {warning}");
+        }
     }
     println!("Web page: {scheme}://{addr}/\n");
 }
