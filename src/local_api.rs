@@ -5,6 +5,7 @@ use axum::{Json, Router, extract::State, http::StatusCode, routing::{get, post}}
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    closer::{self, CloseError, Outcome},
     diskscan::{Root, StartError, Status},
     server::AppState,
     startup::{self, StartupEntry, StartupList, SwitchError},
@@ -17,6 +18,16 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/local/startup/toggle", post(startup_toggle))
         .route("/api/v1/local/disk", get(disk_status))
         .route("/api/v1/local/disk/scan", post(disk_scan))
+        .route("/api/v1/local/process/close", post(process_close))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseRequest {
+    name: String,
+    /// false (default) = ask politely; true = end the program.
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Serialize)]
@@ -104,5 +115,23 @@ async fn disk_scan(
         Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.scanner().status()))),
         Err(StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a scan is already running")),
         Err(StartError::NoSuchFolder) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot find that folder")),
+    }
+}
+
+/// Closes the programs with this name (your own only; see `closer`). One press = one call.
+async fn process_close(
+    State(state): State<AppState>,
+    Json(request): Json<CloseRequest>,
+) -> Result<Json<Outcome>, ApiError> {
+    require_local(&state)?;
+    let result = tokio::task::spawn_blocking(move || closer::close(&request.name, request.force))
+        .await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not close the program"))?;
+    match result {
+        Ok(outcome) => Ok(Json(outcome)),
+        Err(CloseError::BadName) => Err(error(StatusCode::BAD_REQUEST, "that is not a program name")),
+        Err(CloseError::NotRunning) => Err(error(StatusCode::NOT_FOUND, "that program is not running any more")),
+        Err(CloseError::Unavailable) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "could not read the list of programs")),
+        Err(CloseError::Protected(why)) => Err(error(StatusCode::FORBIDDEN, format!("Not closed: {why}."))),
     }
 }

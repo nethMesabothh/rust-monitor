@@ -6,6 +6,7 @@ pub mod app;
 pub mod alerts;
 pub mod auth;
 pub mod cli;
+pub mod closer;
 pub mod config;
 pub mod diskscan;
 pub mod headless;

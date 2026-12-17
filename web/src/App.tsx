@@ -189,7 +189,8 @@ export default function App({ initialToken = null }: Props) {
         </>
       )}
 
-      {token && selected && tab === "machines" && <Detail agentId={selected} token={token} onAuthError={onAuthError} />}
+      {token && selected && tab === "machines" && <Detail agentId={selected} token={token} onAuthError={onAuthError}
+          canClose={tools !== null} alerts={alerts.filter((a) => a.agent_id === selected)} />}
     </>
   );
 }

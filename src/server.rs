@@ -690,6 +690,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closing_a_program_is_personal_mode_only_and_needs_the_viewer_token_and_is_safe() {
+        let client = reqwest::Client::new();
+        let body = serde_json::json!({"name": "whatever.exe"});
+        // normal mode: hidden
+        let base = start().await;
+        let r = client.post(format!("{base}/api/v1/local/process/close")).bearer_auth(VIEWER).json(&body).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+        // personal mode, no token
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        let base = start_with(state).await;
+        let post = |body: serde_json::Value| client.post(format!("{base}/api/v1/local/process/close")).bearer_auth(VIEWER).json(&body).send();
+        let r = client.post(format!("{base}/api/v1/local/process/close")).json(&body).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+        // a path or an empty name is refused; a program that does not run is a 404
+        assert_eq!(post(serde_json::json!({"name": "C:\\Windows\\notepad.exe"})).await.unwrap().status(), 400);
+        assert_eq!(post(serde_json::json!({"name": ""})).await.unwrap().status(), 400);
+        assert_eq!(post(serde_json::json!({"name": "no-such-program-4711.exe"})).await.unwrap().status(), 404);
+        // unknown or missing fields are rejected
+        assert!(post(serde_json::json!({"name": "a.exe", "pid": 4})).await.unwrap().status().is_client_error());
+        assert!(post(serde_json::json!({"force": true})).await.unwrap().status().is_client_error());
+        // the program that is running this test is the monitor itself: refused with a reason, never closed
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        if cfg!(windows) {
+            let r = post(serde_json::json!({"name": me})).await.unwrap();
+            assert_eq!(r.status(), 403);
+            let v: serde_json::Value = r.json().await.unwrap();
+            assert!(v["error"].as_str().unwrap().starts_with("Not closed"));
+        }
+    }
+
+    #[tokio::test]
     async fn the_disk_helper_is_personal_mode_only_and_needs_the_viewer_token() {
         let client = reqwest::Client::new();
         // normal mode: hidden

@@ -156,3 +156,11 @@ export async function postJson<T>(path: string, token: string, body: unknown): P
   }
   return (await res.json()) as T;
 }
+
+/** What the server answers after a close request (counts of programs). */
+export interface CloseOutcome {
+  matched: number;
+  protected: number;
+  asked: number;
+  ended: number;
+}

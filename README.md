@@ -10,7 +10,7 @@ and keep 24 hours of history (`rust-monitor-server --install-autostart`).
 The dashboard shows the **top programs by CPU and by memory** (copies of one program added together),
 and an alert names the program to blame. On Windows you can also just **double-click
 `rust-monitor-app.exe`**: no terminal needed. It opens its own window (not a browser tab) with an icon near
-the clock, a **Disk** page (what fills your drives, read only) and a **Startup** page (what starts at login).
+the clock, a **Disk** page (what fills your drives, read only) and a **Startup** page (what starts at login). Next to a program in the top lists there is a **Close** button: it asks first, closes gently, and only your own programs can be closed.
 
 ```
 cargo run --release --bin rust-monitor-server -- --local

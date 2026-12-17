@@ -57,6 +57,17 @@ Not part of v1.2: see the new rows in "Parked" (disk helper, startup list, batte
 
 Not part of v1.3: code signing (your decision: skip), single-exe build, battery, daily summary, close-a-program button.
 
+## v1.4: "fix it with one click" (details in PLAN-v1.4.md)
+
+| # | What | Done when |
+|---|---|---|
+| C1 ✔ | Close button next to a program in the top lists | Asks first; gentle close, then a separate "Force close" |
+| C2 ✔ | Protected programs | Windows programs, other users' programs and Rust Monitor are refused |
+| H1 ✔ | Slow-PC helper | An alert names the program and offers Close |
+| V1 ✔ | Version says 1.4.0 | `--version` shows it |
+
+Not part of v1.4: daily summary, clean-up suggestions, battery, single exe, update check.
+
 ## Must do now (the whole list)
 
 | # | What | Why |
@@ -79,7 +90,7 @@ Each item needs a real need first. Do not start one "just because".
 | ~~List of programs that start at login~~ | Planned in v1.3 (S1, S2) |
 | Battery and temperature | Only useful on a laptop; hardware support varies |
 | Daily summary note | Nice to have; no real need yet |
-| Quick action: close a stuck program | Risky; needs a confirmation step |
+| ~~Quick action: close a stuck program~~ | Done in v1.4 (asks first, gentle first, own programs only) |
 | ~~Tray icon~~ | Planned in v1.3 (R1) |
 | Fully native Rust screens (no web page, e.g. egui) | Large rewrite; the app window (A1) gives the app feel for much less |
 | One single .exe instead of two | Two files work; needs a design for "no console" and "terminal commands" in one program |
