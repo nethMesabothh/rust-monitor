@@ -26,6 +26,11 @@ lto = "fat"          # optimize across all crates together: smaller and faster, 
 codegen-units = 1    # one big unit lets the optimizer see everything
 strip = "symbols"    # remove debug names from the executable
 
+[target."cfg(windows)".build-dependencies]
+winresource = "0.1"
+
 [target."cfg(windows)".dependencies]
 windows-service = "0.8.1"
+# Only for the message boxes of the click-to-run app.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 # panic = "abort" is deliberately NOT set: a panic in one request or task must not kill the whole program.

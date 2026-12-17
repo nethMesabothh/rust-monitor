@@ -2,6 +2,7 @@
 //! Both programs use the same `Report` type, so they can never disagree about the JSON shape.
 
 pub mod agent_config;
+pub mod app;
 pub mod alerts;
 pub mod auth;
 pub mod cli;

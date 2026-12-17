@@ -1,0 +1,163 @@
+//! The "click the icon" program: starts the hidden monitor if needed, then opens the dashboard.
+//! It has no console window, so every problem is shown in a message box instead of a terminal.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use crate::local;
+
+pub const TITLE: &str = "Rust Monitor";
+/// How long to wait for the background monitor to start answering.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[cfg(windows)]
+const SERVER_EXE: &str = "rust-monitor-server.exe";
+#[cfg(not(windows))]
+const SERVER_EXE: &str = "rust-monitor-server";
+
+/// The monitor program must sit in the same folder as this app (the download has both).
+pub fn find_server_exe(app_exe: &Path) -> Result<PathBuf, String> {
+    let folder = app_exe.parent().ok_or("cannot find the folder of this program")?;
+    let server = folder.join(SERVER_EXE);
+    if server.is_file() {
+        Ok(server)
+    } else {
+        Err(format!("{SERVER_EXE} is missing. Keep it in the same folder as this program:\n{}", folder.display()))
+    }
+}
+
+fn choice_path(dir: &Path) -> PathBuf {
+    dir.join("start-at-login-choice")
+}
+
+/// What you answered the first time: `Some(true)` = yes, `Some(false)` = no, `None` = never asked.
+pub fn read_choice(dir: &Path) -> Option<bool> {
+    match fs::read_to_string(choice_path(dir)).ok()?.trim() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None, // unknown content: just ask again
+    }
+}
+
+pub fn write_choice(dir: &Path, yes: bool) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(choice_path(dir), if yes { "yes" } else { "no" })
+}
+
+/// The whole job of the app. `ask` shows the first-run question and returns the answer.
+pub fn run(dir: &Path, app_exe: &Path, ask: impl FnOnce() -> bool) -> Result<(), String> {
+    let server = find_server_exe(app_exe)?;
+    let addr = local::address()?;
+
+    // Ask once. If start-at-login is already set up (for example from the command line), do not ask.
+    let mut installed = false;
+    if read_choice(dir).is_none() {
+        let yes = local::autostart_installed() || ask();
+        write_choice(dir, yes).map_err(|e| format!("cannot save your answer: {e}"))?;
+        if yes && !local::autostart_installed() {
+            local::install_autostart_exe(dir, &server)?; // also starts it now
+            installed = true;
+        }
+    }
+
+    if !installed && local::running_pid(dir).is_none() {
+        local::spawn_background(&server, dir).map_err(|e| format!("cannot start the monitor: {e}"))?;
+    }
+    if !local::wait_until_up(addr, START_TIMEOUT) {
+        return Err(format!("the monitor did not start. Look at the log:\n{}", local::log_path(dir).display()));
+    }
+
+    let token = local::load_or_create_token(dir).map_err(|e| format!("cannot read the login token: {e}"))?;
+    local::open_url(&local::dashboard_url(addr, &token));
+    Ok(())
+}
+
+// ------------------------------------------------------------------ message boxes
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Shows a message box (Windows) or prints to stderr (elsewhere).
+pub fn message(text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+        let (text, title) = (wide(text), wide(TITLE));
+        // SAFETY: both buffers are NUL-terminated and live until the call returns.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION) };
+    }
+    #[cfg(not(windows))]
+    eprintln!("{TITLE}: {text}");
+}
+
+/// A Yes/No question. Without a window system it answers "no".
+pub fn ask_yes_no(text: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW};
+        let (text, title) = (wide(text), wide(TITLE));
+        // SAFETY: as above.
+        let answer = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION) };
+        answer == IDYES
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::random_hex;
+
+    fn temp() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rm-app-{}", random_hex(6)));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_server_program_is_found_next_to_the_app() {
+        let d = temp();
+        let app = d.join("app.exe");
+        let err = find_server_exe(&app).unwrap_err();
+        assert!(err.contains(SERVER_EXE) && err.contains("same folder"), "{err}");
+
+        fs::write(d.join(SERVER_EXE), b"x").unwrap();
+        assert_eq!(find_server_exe(&app).unwrap(), d.join(SERVER_EXE));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_first_run_answer_is_remembered() {
+        let d = temp();
+        assert_eq!(read_choice(&d), None, "never asked");
+        write_choice(&d, true).unwrap();
+        assert_eq!(read_choice(&d), Some(true));
+        write_choice(&d, false).unwrap();
+        assert_eq!(read_choice(&d), Some(false));
+        fs::write(choice_path(&d), "garbage").unwrap();
+        assert_eq!(read_choice(&d), None, "unknown content means ask again");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_missing_server_program_stops_before_asking_anything() {
+        let d = temp();
+        let mut asked = false;
+        let result = run(&d, &d.join("app.exe"), || {
+            asked = true;
+            true
+        });
+        assert!(result.is_err());
+        assert!(!asked, "no question when nothing can start");
+        fs::remove_dir_all(d).unwrap();
+    }
+}

@@ -163,9 +163,24 @@ pub fn wait_until_up(addr: SocketAddr, timeout: Duration) -> bool {
     false
 }
 
-pub fn open_url(url: &str) {
+/// A `Command` that never opens a console window. The click-to-run app has no console,
+/// so without this every `reg.exe` or `cmd.exe` it starts would flash a black window.
+fn command(program: &str) -> Command {
+    let mut c = Command::new(program);
     #[cfg(windows)]
-    let result = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
+pub fn open_url(url: &str) {
+    if std::env::var_os("RUST_MONITOR_NO_BROWSER").is_some_and(|v| !v.is_empty()) {
+        return; // for tests and scripts
+    }
+    #[cfg(windows)]
+    let result = command("cmd").args(["/C", "start", "", url]).spawn();
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg(url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -203,7 +218,7 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 fn register_autostart(exe: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let out = Command::new("reg")
+        let out = command("reg")
             .args(["add", RUN_KEY, "/v", AUTOSTART_NAME, "/t", "REG_SZ", "/d"])
             .arg(autostart_command(exe))
             .arg("/f")
@@ -225,11 +240,11 @@ fn register_autostart(exe: &Path) -> Result<(), String> {
 fn unregister_autostart() -> Result<bool, String> {
     #[cfg(windows)]
     {
-        let query = Command::new("reg").args(["query", RUN_KEY, "/v", AUTOSTART_NAME]).output().map_err(|e| e.to_string())?;
+        let query = command("reg").args(["query", RUN_KEY, "/v", AUTOSTART_NAME]).output().map_err(|e| e.to_string())?;
         if !query.status.success() {
             return Ok(false); // it was not there
         }
-        let out = Command::new("reg")
+        let out = command("reg")
             .args(["delete", RUN_KEY, "/v", AUTOSTART_NAME, "/f"])
             .output()
             .map_err(|e| e.to_string())?;
@@ -252,7 +267,7 @@ fn unregister_autostart() -> Result<bool, String> {
 pub fn autostart_installed() -> bool {
     #[cfg(windows)]
     {
-        Command::new("reg").args(["query", RUN_KEY, "/v", AUTOSTART_NAME]).output().map(|o| o.status.success()).unwrap_or(false)
+        command("reg").args(["query", RUN_KEY, "/v", AUTOSTART_NAME]).output().map(|o| o.status.success()).unwrap_or(false)
     }
     #[cfg(not(windows))]
     {
@@ -264,12 +279,18 @@ pub fn autostart_installed() -> bool {
 /// (Running from `target/release` would lock that file and break the next `cargo build`.)
 pub fn install_autostart(dir: &Path) -> Result<String, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    install_autostart_exe(dir, &me)
+}
+
+/// Same, for a server program that is not the running one (the click-to-run app installs the
+/// `rust-monitor-server` that sits next to it).
+pub fn install_autostart_exe(dir: &Path, me: &Path) -> Result<String, String> {
     stop(dir)?;
 
     let bin_dir = dir.join("bin");
     fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
     let installed = bin_dir.join(me.file_name().ok_or("no file name")?);
-    fs::copy(&me, &installed).map_err(|e| format!("cannot copy the program to {}: {e}", installed.display()))?;
+    fs::copy(me, &installed).map_err(|e| format!("cannot copy the program to {}: {e}", installed.display()))?;
 
     register_autostart(&installed)?;
     spawn_background(&installed, dir).map_err(|e| format!("installed, but could not start it now: {e}"))?;
