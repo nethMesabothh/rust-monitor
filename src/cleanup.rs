@@ -11,7 +11,7 @@
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -298,12 +298,12 @@ fn place_is_safe(place: &Place, id: &str, dirs: &Dirs) -> bool {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-struct Purged {
-    files: u64,
-    bytes: u64,
+pub(crate) struct Purged {
+    pub(crate) files: u64,
+    pub(crate) bytes: u64,
     /// Files that could not be deleted (in use, read-only, no permission). They stay.
-    skipped: u64,
-    early: bool,
+    pub(crate) skipped: u64,
+    pub(crate) early: bool,
 }
 
 /// Deletes the files of one place that match its filter, then the folders left empty. Never the place itself.
@@ -363,6 +363,18 @@ fn purge(place: &Place, started: Instant, limit: Duration, progress: &AtomicU64,
         }
     }
     out
+}
+
+/// Deletes a whole folder (everything in it, then the folder itself). Links are not followed, files in use are
+/// skipped (then the folder stays, because it is not empty). The caller has already checked that this folder
+/// may be deleted.
+pub(crate) fn delete_folder(root: &Path, started: Instant, limit: Duration, progress: &AtomicU64) -> Purged {
+    let place = Place { root: root.to_path_buf(), filter: Filter::All };
+    let purged = purge(&place, started, limit, progress, SystemTime::now());
+    if !purged.early && purged.skipped == 0 {
+        let _ = fs::remove_dir(root); // only works when it is empty
+    }
+    purged
 }
 
 /// The category ids that can be deleted, in list order.
@@ -655,7 +667,7 @@ impl CleanScanner {
 mod tests {
     use super::*;
     use crate::auth::random_hex;
-    use std::{fs::File, path::Path};
+    use std::fs::File;
 
     fn temp() -> PathBuf {
         let p = std::env::temp_dir().join(format!("rm-clean-{}", random_hex(6)));

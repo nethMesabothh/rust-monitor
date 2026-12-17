@@ -178,7 +178,7 @@ pub fn wait_until_up(addr: SocketAddr, timeout: Duration) -> bool {
 
 /// A `Command` that never opens a console window. The click-to-run app has no console,
 /// so without this every `reg.exe` or `cmd.exe` it starts would flash a black window.
-fn command(program: &str) -> Command {
+pub(crate) fn command(program: &str) -> Command {
     let mut c = Command::new(program);
     #[cfg(windows)]
     {

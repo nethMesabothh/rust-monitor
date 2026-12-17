@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AuthError, getJson, postJson, type DiskStatus, type Report, type SizeEntry } from "./api";
 import { bytes } from "./format";
 import { Clean } from "./Clean";
+import { Finder } from "./Finder";
 import { Meter } from "./Meter";
 
 interface Props {
@@ -9,12 +10,14 @@ interface Props {
   onAuthError: () => void;
   /** Also show "Free up space" (delete caches and temp files). */
   clean?: boolean;
+  /** Also show "Big folders you may not need". */
+  finder?: boolean;
 }
 
 const POLL_MS = 1500;
 
 /** Which folders and files use the most space. Shows only: there is no delete button on purpose. */
-export function Disk({ token, onAuthError, clean = false }: Props) {
+export function Disk({ token, onAuthError, clean = false, finder = false }: Props) {
   const [status, setStatus] = useState<DiskStatus | null>(null);
   const [drives, setDrives] = useState<Report["metrics"]["drives"]>(undefined);
   const [problem, setProblem] = useState<string | null>(null);
@@ -82,6 +85,7 @@ export function Disk({ token, onAuthError, clean = false }: Props) {
 
       {/* 1. quick wins you can delete, 2. dig deeper to see what fills the disk */}
       {clean && <Clean token={token} onAuthError={onAuthError} />}
+      {finder && <Finder token={token} onAuthError={onAuthError} />}
 
       <h2>What fills my disk?</h2>
       <p className="hint">

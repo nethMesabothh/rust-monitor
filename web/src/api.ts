@@ -96,6 +96,8 @@ export interface LocalInfo {
   disk: boolean;
   /** The clean-up helper (older servers do not send it). */
   clean?: boolean;
+  /** The finder for big folders and Docker (older servers do not send it). */
+  finder?: boolean;
 }
 
 export interface SizeEntry {
@@ -201,6 +203,42 @@ export interface CleanStatus {
     categories: CleanCategory[];
     total_bytes: number;
     stopped_early: boolean;
+  } | null;
+}
+
+export interface DevItem {
+  id: number;
+  kind: "node_modules" | "rust_target";
+  project: string;
+  path: string;
+  bytes: number;
+  files: number;
+  unused_days: number;
+}
+
+export interface FinderStatus {
+  running: boolean;
+  deleting?: boolean;
+  items_seen: number;
+  report?: {
+    finished_unix: number;
+    seconds: number;
+    items: { path: string; freed_bytes: number; skipped_files: number; removed: boolean }[];
+    freed_bytes: number;
+    skipped_files: number;
+    refused: string[];
+    stopped_early: boolean;
+  } | null;
+  result: {
+    scan_id: string;
+    finished_unix: number;
+    seconds: number;
+    stopped_early: boolean;
+    dev: DevItem[];
+    docker: {
+      disk_files: { path: string; bytes: number }[];
+      usage: { type: string; total: string; active: string; size: string; reclaimable: string }[];
+    };
   } | null;
 }
 

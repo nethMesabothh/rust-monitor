@@ -19,6 +19,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/local/disk", get(disk_status))
         .route("/api/v1/local/disk/scan", post(disk_scan))
         .route("/api/v1/local/process/close", post(process_close))
+        .route("/api/v1/local/finder", get(finder_status))
+        .route("/api/v1/local/finder/scan", post(finder_scan))
+        .route("/api/v1/local/finder/delete", post(finder_delete))
         .route("/api/v1/local/clean", get(clean_status))
         .route("/api/v1/local/clean/scan", post(clean_scan))
         .route("/api/v1/local/clean/delete", post(clean_delete))
@@ -43,6 +46,8 @@ struct Info {
     disk: bool,
     /// The clean-up helper works on every system.
     clean: bool,
+    /// The finder (big dev folders, Docker size) works on every system.
+    finder: bool,
 }
 
 #[derive(Deserialize)]
@@ -76,7 +81,7 @@ fn require_local(state: &AppState) -> Result<(), ApiError> {
 
 async fn info(State(state): State<AppState>) -> Result<Json<Info>, ApiError> {
     require_local(&state)?;
-    Ok(Json(Info { startup: cfg!(windows), disk: true, clean: true }))
+    Ok(Json(Info { startup: cfg!(windows), disk: true, clean: true, finder: true }))
 }
 
 async fn startup_list(State(state): State<AppState>) -> Result<Json<StartupList>, ApiError> {
@@ -200,5 +205,55 @@ async fn clean_delete(
         Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.cleaner().status()))),
         Err(crate::cleanup::StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a scan or delete is already running")),
         Err(crate::cleanup::StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start")),
+    }
+}
+
+/// What the finder found (it only looks; nothing is deleted by this call or by the scan).
+async fn finder_status(State(state): State<AppState>) -> Result<Json<crate::finder::Status>, ApiError> {
+    require_local(&state)?;
+    Ok(Json(state.finder().status()))
+}
+
+/// Starts the read-only search in the background and returns at once (202).
+async fn finder_scan(State(state): State<AppState>) -> Result<(StatusCode, Json<crate::finder::Status>), ApiError> {
+    require_local(&state)?;
+    match state.finder().start() {
+        Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.finder().status()))),
+        Err(crate::finder::StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a search or delete is already running")),
+        Err(crate::finder::StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinderDelete {
+    /// The scan the ids come from (an old list must not delete things that moved).
+    scan_id: String,
+    ids: Vec<u32>,
+    /// Must be true: the page sets it only after you confirmed.
+    confirm: bool,
+}
+
+/// Deletes the chosen folders of the LAST scan. Ids, never paths.
+async fn finder_delete(
+    State(state): State<AppState>,
+    Json(request): Json<FinderDelete>,
+) -> Result<(StatusCode, Json<crate::finder::Status>), ApiError> {
+    use crate::finder::{DeleteError, StartError, check_ids};
+    require_local(&state)?;
+    if !request.confirm {
+        return Err(error(StatusCode::BAD_REQUEST, "deleting needs your confirmation"));
+    }
+    let last = state.finder().last_result();
+    match check_ids(last.as_ref(), &request.scan_id, &request.ids) {
+        Ok(()) => {}
+        Err(DeleteError::StaleScan) => return Err(error(StatusCode::CONFLICT, "the list is out of date: search again")),
+        Err(DeleteError::UnknownId) => return Err(error(StatusCode::BAD_REQUEST, "unknown item")),
+        Err(DeleteError::Nothing) => return Err(error(StatusCode::BAD_REQUEST, "nothing was chosen")),
+    }
+    match state.finder().start_delete(request.ids) {
+        Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.finder().status()))),
+        Err(StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a search or delete is already running")),
+        Err(StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start")),
     }
 }

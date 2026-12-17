@@ -69,6 +69,7 @@ struct Inner {
     /// The disk helper (only reachable in personal mode).
     scanner: Scanner,
     cleaner: crate::cleanup::CleanScanner,
+    finder: crate::finder::Finder,
     updater: crate::update::Updater,
 }
 
@@ -155,6 +156,7 @@ impl AppState {
                 local_tools: AtomicBool::new(false),
                 scanner: Scanner::default(),
                 cleaner: crate::cleanup::CleanScanner::default(),
+                finder: crate::finder::Finder::default(),
                 updater: crate::update::Updater::default(),
             }),
         })
@@ -288,6 +290,10 @@ impl AppState {
     pub fn latest_numbers(&self, agent_id: &str) -> Option<(f32, f64)> {
         let hosts = self.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
         hosts.get(agent_id).map(|e| (e.report.metrics.cpu_percent, e.report.metrics.mem_percent()))
+    }
+
+    pub fn finder(&self) -> &crate::finder::Finder {
+        &self.inner.finder
     }
 
     pub fn cleaner(&self) -> &crate::cleanup::CleanScanner {
@@ -909,6 +915,85 @@ mod tests {
         assert!(!old.exists(), "the old file is deleted");
         assert!(fresh.exists() && outside.exists(), "fresh files and neighbours stay");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_finder_is_personal_mode_only_and_deletes_only_ids_of_the_latest_scan() {
+        use std::time::Duration;
+        let home = std::env::temp_dir().join(format!("rm-api-find-{}", random_hex(6)));
+        let project = home.join("web");
+        std::fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+        std::fs::write(project.join("package.json"), "{}").unwrap();
+        std::fs::write(project.join("node_modules/pkg/big.bin"), vec![1u8; 11 * 1024 * 1024]).unwrap();
+        let other = home.join("keep.txt");
+        std::fs::write(&other, "keep").unwrap();
+
+        let client = reqwest::Client::new();
+        let base = start().await;
+        for path in ["/api/v1/local/finder"] {
+            let r = client.get(format!("{base}{path}")).bearer_auth(VIEWER).send().await.unwrap();
+            assert_eq!(r.status(), 404, "{path}");
+        }
+        let r = client.post(format!("{base}/api/v1/local/finder/scan")).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        state.finder().use_dirs(crate::cleanup::Dirs { home: Some(home.clone()), ..Default::default() });
+        let base = start_with(state).await;
+        let r = client.get(format!("{base}/api/v1/local/finder")).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+        let get = || client.get(format!("{base}/api/v1/local/finder")).bearer_auth(VIEWER).send();
+        let post = |path: &str, b: serde_json::Value| client.post(format!("{base}{path}")).bearer_auth(VIEWER).json(&b).send();
+
+        // nothing to delete before a scan
+        let r = post("/api/v1/local/finder/delete", serde_json::json!({"scan_id": "x", "ids": [0], "confirm": true})).await.unwrap();
+        assert_eq!(r.status(), 409);
+
+        assert_eq!(post("/api/v1/local/finder/scan", serde_json::json!({})).await.unwrap().status(), 202);
+        let mut result = serde_json::Value::Null;
+        for _ in 0..200 {
+            let s: serde_json::Value = get().await.unwrap().json().await.unwrap();
+            if s["running"] == false && !s["result"].is_null() {
+                result = s["result"].clone();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(result["dev"].as_array().unwrap().len(), 1);
+        assert_eq!(result["dev"][0]["kind"], "node_modules");
+        let scan_id = result["scan_id"].as_str().unwrap().to_string();
+
+        // refused: no confirmation, an old scan id, an unknown id, a path instead of an id, an empty list, an extra field
+        for (bad, why) in [
+            (serde_json::json!({"scan_id": scan_id, "ids": [0], "confirm": false}), "no confirmation"),
+            (serde_json::json!({"scan_id": "old", "ids": [0], "confirm": true}), "old scan"),
+            (serde_json::json!({"scan_id": scan_id, "ids": [5], "confirm": true}), "unknown id"),
+            (serde_json::json!({"scan_id": scan_id, "ids": ["C:\\Windows"], "confirm": true}), "a path"),
+            (serde_json::json!({"scan_id": scan_id, "ids": [], "confirm": true}), "empty"),
+            (serde_json::json!({"scan_id": scan_id, "ids": [0], "confirm": true, "path": "C:\\"}), "extra field"),
+        ] {
+            let r = post("/api/v1/local/finder/delete", bad).await.unwrap();
+            assert!(r.status().is_client_error(), "{why}");
+        }
+        assert!(project.join("node_modules/pkg/big.bin").exists(), "refused calls delete nothing");
+
+        let r = post("/api/v1/local/finder/delete", serde_json::json!({"scan_id": scan_id, "ids": [0], "confirm": true})).await.unwrap();
+        assert_eq!(r.status(), 202);
+        let mut status = serde_json::Value::Null;
+        for _ in 0..200 {
+            let s: serde_json::Value = get().await.unwrap().json().await.unwrap();
+            if s["running"] == false && !s["report"].is_null() && !s["result"].is_null() {
+                status = s;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(status["report"]["items"][0]["removed"], true);
+        assert!(!project.join("node_modules").exists());
+        assert!(project.join("package.json").exists() && other.exists(), "the project and neighbours stay");
+        assert_eq!(status["result"]["dev"].as_array().unwrap().len(), 0, "measured again");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]

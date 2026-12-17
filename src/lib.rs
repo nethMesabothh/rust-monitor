@@ -10,6 +10,7 @@ pub mod cleanup;
 pub mod closer;
 pub mod config;
 pub mod diskscan;
+pub mod finder;
 pub mod headless;
 pub mod history;
 pub mod local;

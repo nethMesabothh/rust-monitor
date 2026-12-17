@@ -162,7 +162,7 @@ export default function App({ initialToken = null }: Props) {
       )}
 
       {token && tools?.startup && tab === "startup" && <Startup token={token} onAuthError={onAuthError} />}
-      {token && tools?.disk && tab === "disk" && <Disk token={token} onAuthError={onAuthError} clean={tools.clean === true} />}
+      {token && tools?.disk && tab === "disk" && <Disk token={token} onAuthError={onAuthError} clean={tools.clean === true} finder={tools.finder === true} />}
 
       {hosts && tab === "machines" && (
         <>
