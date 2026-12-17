@@ -1,0 +1,66 @@
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --text: #1c2026; --muted: #5b6573; --line: #dde1e7;
+  --ok: #1f7a4d; --warn: #9a6700; --bad: #b42318; --off: #5b6573;
+  --c0: #2563eb; --c1: #7c3aed; --c2: #c2410c; --c3: #15803d; --c4: #0e7490;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --panel: #1d2128; --text: #e6e9ee; --muted: #9aa5b4; --line: #323843;
+    --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --off: #9aa5b4;
+    --c0: #60a5fa; --c1: #a78bfa; --c2: #fb923c; --c3: #4ade80; --c4: #22d3ee;
+  }
+}
+* { box-sizing: border-box; }
+body { font-family: system-ui, sans-serif; margin: 0 auto; padding: 1rem; max-width: 70rem; background: var(--bg); color: var(--text); }
+h1 { font-size: 1.4rem; margin: 0; }
+h2 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
+h2 small { color: var(--muted); font-weight: normal; }
+header { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; }
+form { display: flex; gap: .5rem; align-items: center; }
+input, button { font: inherit; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+input { font-family: monospace; width: 18rem; max-width: 100%; }
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible, tr:focus-visible { outline: 2px solid var(--c0); outline-offset: 1px; }
+#status { color: var(--muted); }
+#status.error { color: var(--bad); font-weight: 600; }
+
+.cards { display: flex; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1.25rem; display: flex; flex-direction: column; min-width: 8rem; }
+.num { font-size: 1.8rem; font-weight: 700; }
+.lbl { color: var(--muted); font-size: .85rem; }
+
+table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); }
+th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+tbody tr { cursor: pointer; }
+tbody tr:hover, tbody tr.selected { background: color-mix(in srgb, var(--c0) 10%, var(--panel)); }
+
+.badge { display: inline-block; padding: .1rem .5rem; border-radius: 99px; font-size: .78rem; font-weight: 600; border: 1px solid currentColor; }
+.badge.ok { color: var(--ok); } .badge.alert { color: var(--bad); } .badge.offline { color: var(--off); }
+
+.meter { display: inline-flex; align-items: center; gap: .4rem; min-width: 7rem; }
+.meter .track { flex: 1; height: .6rem; background: var(--line); border-radius: 3px; overflow: hidden; min-width: 3.5rem; }
+.meter .fill { display: block; height: 100%; background: var(--ok); }
+.meter .fill.warn { background: var(--warn); } .meter .fill.bad { background: var(--bad); }
+.meter .val { font-variant-numeric: tabular-nums; font-size: .85rem; min-width: 3.2rem; text-align: right; }
+
+#alerts { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
+#alerts li { background: var(--panel); border: 1px solid var(--bad); border-left-width: 5px; border-radius: 6px; padding: .5rem .75rem; }
+#alerts li.offline { border-color: var(--off); }
+#alerts .none { border: 1px solid var(--line); color: var(--muted); }
+
+#detail { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; margin-top: 1.5rem; }
+#detail h2 { margin-top: 0; }
+.facts { color: var(--muted); margin: 0 0 1rem; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.chart h3 { font-size: .9rem; margin: 0 0 .25rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.chart .legend span { margin-left: .75rem; }
+.chart svg { width: 100%; height: auto; background: var(--bg); border-radius: 6px; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart text { fill: var(--muted); font-size: 10px; }
+.chart polyline { fill: none; stroke-width: 1.8; stroke-linejoin: round; }
+.s0 { stroke: var(--c0); color: var(--c0); } .s1 { stroke: var(--c1); color: var(--c1); }
+.s2 { stroke: var(--c2); color: var(--c2); } .s3 { stroke: var(--c3); color: var(--c3); } .s4 { stroke: var(--c4); color: var(--c4); }
+.chart circle { fill: currentColor; }
+.empty { color: var(--muted); }
+td.num-cell { font-variant-numeric: tabular-nums; }

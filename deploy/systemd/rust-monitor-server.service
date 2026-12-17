@@ -1,0 +1,39 @@
+[Unit]
+Description=Rust Monitor server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=rust-monitor-server
+Group=rust-monitor-server
+# Holds the secrets (admin key, viewer token). Make it root-owned, mode 0600.
+# systemd reads it as root, before dropping to the service user.
+EnvironmentFile=/etc/rust-monitor/server.env
+StateDirectory=rust-monitor-server
+StateDirectoryMode=0700
+Environment=RUST_MONITOR_DATA_DIR=%S/rust-monitor-server
+ExecStart=/usr/local/bin/rust-monitor-server
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,79 @@
+// Shapes of the JSON the Rust server sends. Keep in sync with src/server.rs and src/history.rs.
+
+export type Status = "ok" | "alert" | "offline";
+
+export interface Alert {
+  kind: "cpu" | "memory" | "disk" | "offline";
+  message: string;
+  since_secs: number;
+}
+
+export interface HostSummary {
+  agent_id: string;
+  hostname: string;
+  os: string;
+  cpu_percent: number;
+  mem_percent: number;
+  disk_percent: number;
+  last_seen_secs: number;
+  status: Status;
+  alerts: Alert[];
+}
+
+export interface AlertRow extends Alert {
+  agent_id: string;
+  hostname: string;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  name: string;
+  cpu_percent: number;
+  memory: number;
+}
+
+export interface Report {
+  info: {
+    hostname: string;
+    os_name: string;
+    os_version: string;
+    kernel_version: string;
+    cpu_arch: string;
+    uptime_secs: number;
+  };
+  metrics: {
+    cpu_percent: number;
+    logical_cores: number;
+    mem_used: number;
+    mem_total: number;
+    disk_used: number;
+    disk_total: number;
+    net_rx_per_sec: number;
+    net_tx_per_sec: number;
+    top_processes: ProcessInfo[];
+  };
+}
+
+/** One chart point. Same short names as the server's `Sample`. */
+export interface Sample {
+  t: number;
+  cpu: number;
+  mem: number;
+  disk: number;
+  rx: number;
+  tx: number;
+}
+
+export class AuthError extends Error {
+  constructor() {
+    super("Wrong or expired viewer token.");
+  }
+}
+
+/** GET a path with the viewer token. 401 becomes an AuthError so the app can ask again. */
+export async function getJson<T>(path: string, token: string): Promise<T> {
+  const res = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 401) throw new AuthError();
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
+}

@@ -1,0 +1,181 @@
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::metrics::Metrics;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertKind {
+    Cpu,
+    Memory,
+    Disk,
+    Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Alert {
+    pub kind: AlertKind,
+    pub message: String,
+    /// How long this has been true.
+    pub since_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Thresholds {
+    /// Percent. At or above this value counts as a breach.
+    pub cpu: f32,
+    pub memory: f32,
+    pub disk: f32,
+    /// A breach must last this long before it becomes an alert.
+    /// This avoids alerts for a 2-second CPU spike.
+    pub sustain: Duration,
+    /// No report for this long = machine is offline.
+    pub offline_after: Duration,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds {
+            cpu: 90.0,
+            memory: 90.0,
+            disk: 90.0,
+            sustain: Duration::from_secs(60),
+            offline_after: Duration::from_secs(20),
+        }
+    }
+}
+
+/// Remembers, for one machine, since when each value has been too high.
+#[derive(Debug, Default)]
+pub struct Tracker {
+    cpu_since: Option<Instant>,
+    mem_since: Option<Instant>,
+    disk_since: Option<Instant>,
+}
+
+/// `Some(start)` while the value is too high; `None` as soon as it recovers.
+fn track(slot: &mut Option<Instant>, now: Instant, breached: bool) {
+    *slot = if breached { Some(slot.unwrap_or(now)) } else { None };
+}
+
+impl Tracker {
+    /// Call on every report.
+    pub fn update(&mut self, now: Instant, m: &Metrics, th: &Thresholds) {
+        track(&mut self.cpu_since, now, m.cpu_percent >= th.cpu);
+        track(&mut self.mem_since, now, m.mem_percent() >= th.memory as f64);
+        track(&mut self.disk_since, now, m.disk_percent() >= th.disk as f64);
+    }
+
+    /// Which alerts are active right now? `silent_for` = time since the last report.
+    pub fn active(&self, now: Instant, silent_for: Duration, latest: &Metrics, th: &Thresholds) -> Vec<Alert> {
+        // An offline machine: its last numbers are stale, so say only that.
+        if silent_for >= th.offline_after {
+            return vec![Alert {
+                kind: AlertKind::Offline,
+                message: format!("no data for {}s", silent_for.as_secs()),
+                since_secs: silent_for.as_secs(),
+            }];
+        }
+
+        let rows = [
+            (self.cpu_since, AlertKind::Cpu, "CPU", latest.cpu_percent as f64, th.cpu),
+            (self.mem_since, AlertKind::Memory, "Memory", latest.mem_percent(), th.memory),
+            (self.disk_since, AlertKind::Disk, "Disk", latest.disk_percent(), th.disk),
+        ];
+        rows.into_iter()
+            .filter_map(|(since, kind, name, value, limit)| {
+                let lasted = now.checked_duration_since(since?)?;
+                (lasted >= th.sustain).then(|| Alert {
+                    kind,
+                    message: format!("{name} at {value:.0}% (limit {limit:.0}%)"),
+                    since_secs: lasted.as_secs(),
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(cpu: f32, mem_pct: u64) -> Metrics {
+        Metrics {
+            cpu_percent: cpu,
+            logical_cores: 1,
+            mem_used: mem_pct,
+            mem_total: 100,
+            disk_used: 0,
+            disk_total: 100,
+            net_rx_per_sec: 0.0,
+            net_tx_per_sec: 0.0,
+            top_processes: vec![],
+        }
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn short_spike_is_not_an_alert_but_a_sustained_one_is() {
+        let th = Thresholds::default();
+        let t0 = Instant::now();
+        let mut tr = Tracker::default();
+
+        tr.update(t0, &m(95.0, 10), &th);
+        assert!(tr.active(t0, secs(0), &m(95.0, 10), &th).is_empty(), "just started");
+
+        let t1 = t0 + secs(59);
+        tr.update(t1, &m(95.0, 10), &th);
+        assert!(tr.active(t1, secs(0), &m(95.0, 10), &th).is_empty(), "59 s is not enough");
+
+        let t2 = t0 + secs(60);
+        tr.update(t2, &m(95.0, 10), &th);
+        let a = tr.active(t2, secs(0), &m(95.0, 10), &th);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, AlertKind::Cpu);
+        assert_eq!(a[0].since_secs, 60);
+        assert!(a[0].message.contains("95%"));
+    }
+
+    #[test]
+    fn recovery_resets_the_timer() {
+        let th = Thresholds::default();
+        let t0 = Instant::now();
+        let mut tr = Tracker::default();
+        tr.update(t0, &m(95.0, 10), &th);
+        tr.update(t0 + secs(50), &m(10.0, 10), &th); // recovered
+        tr.update(t0 + secs(55), &m(95.0, 10), &th); // new breach starts here
+        let t = t0 + secs(100); // 45 s after the new breach, 100 s after the first
+        tr.update(t, &m(95.0, 10), &th);
+        assert!(tr.active(t, secs(0), &m(95.0, 10), &th).is_empty());
+    }
+
+    #[test]
+    fn threshold_is_inclusive_and_kinds_are_independent() {
+        let th = Thresholds::default();
+        let t0 = Instant::now();
+        let mut tr = Tracker::default();
+        tr.update(t0, &m(89.9, 90), &th); // memory exactly at the limit
+        let t = t0 + secs(60);
+        tr.update(t, &m(89.9, 90), &th);
+        let kinds: Vec<_> = tr.active(t, secs(0), &m(89.9, 90), &th).iter().map(|a| a.kind).collect();
+        assert_eq!(kinds, vec![AlertKind::Memory]);
+    }
+
+    #[test]
+    fn silent_machine_is_offline_and_hides_stale_alerts() {
+        let th = Thresholds::default();
+        let t0 = Instant::now();
+        let mut tr = Tracker::default();
+        tr.update(t0, &m(99.0, 99), &th);
+        let t = t0 + secs(300);
+        let a = tr.active(t, secs(25), &m(99.0, 99), &th);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, AlertKind::Offline);
+        // 19 s of silence is still "online"
+        assert!(tr.active(t, secs(19), &m(0.0, 0), &th).iter().all(|a| a.kind != AlertKind::Offline));
+    }
+}

@@ -1,0 +1,41 @@
+[Unit]
+Description=Rust Monitor agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=rust-monitor
+Group=rust-monitor
+# Settings (server URL, certificate path). No secrets in here: see deploy/README.md.
+EnvironmentFile=/etc/rust-monitor/agent.env
+# systemd creates /var/lib/rust-monitor, owned by the service user, and %S expands to /var/lib.
+StateDirectory=rust-monitor
+StateDirectoryMode=0700
+Environment=RUST_MONITOR_CREDENTIALS=%S/rust-monitor/credentials.json
+ExecStart=/usr/local/bin/rust-monitor --headless
+# SIGTERM (systemctl stop) makes the agent log "stopped" and exit cleanly.
+KillSignal=SIGTERM
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the agent only reads system information and talks to one server.
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

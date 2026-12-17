@@ -1,0 +1,703 @@
+use std::{
+    collections::HashMap,
+    io,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use axum::{
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::alerts::{Alert, Thresholds, Tracker};
+use crate::auth::{bearer, random_hex, secrets_match, sha256_hex};
+use crate::history::{History, Sample};
+use crate::report::{Report, validate_hostname};
+
+const MAX_AGENTS: usize = 10_000;
+const MAX_BODY_BYTES: usize = 256 * 1024;
+
+/// What the server remembers about a registered agent. Note: no token here,
+/// only its hash.
+#[derive(Clone, Serialize, Deserialize)]
+struct AgentRecord {
+    hostname: String,
+    token_hash: String,
+}
+
+struct Entry {
+    report: Report,
+    received: Instant, // server clock: we do not trust the agent's clock
+    history: History,
+    tracker: Tracker,
+}
+
+struct Inner {
+    admin_hash: String,
+    viewer_hash: String,
+    thresholds: Thresholds,
+    /// Registered agents, keyed by agent id. Saved to disk.
+    agents: RwLock<HashMap<String, AgentRecord>>,
+    /// Latest report per agent id. Memory only.
+    hosts: RwLock<HashMap<String, Entry>>,
+    registry_path: Option<PathBuf>,
+    /// Makes sure two saves never run at the same time.
+    persist_lock: tokio::sync::Mutex<()>,
+}
+
+/// Shared state. `Clone` copies one pointer (`Arc`), not the data.
+#[derive(Clone)]
+pub struct AppState {
+    inner: Arc<Inner>,
+}
+
+/// Set by the agent middleware so handlers know *who* is calling.
+#[derive(Clone)]
+struct AgentId(String);
+
+#[derive(Serialize)]
+struct HostSummary {
+    agent_id: String,
+    hostname: String,
+    os: String,
+    cpu_percent: f32,
+    mem_percent: f64,
+    disk_percent: f64,
+    last_seen_secs: u64,
+    /// "ok", "alert" or "offline"
+    status: &'static str,
+    alerts: Vec<Alert>,
+}
+
+/// One row of the global alert list.
+#[derive(Serialize)]
+struct AlertView {
+    agent_id: String,
+    hostname: String,
+    #[serde(flatten)]
+    alert: Alert,
+}
+
+#[derive(Deserialize)]
+struct RegisterRequest {
+    hostname: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RegisterResponse {
+    pub agent_id: String,
+    /// Shown exactly once. The server keeps only a hash.
+    pub token: String,
+}
+
+impl AppState {
+    /// `admin_key` registers/revokes agents. `viewer_token` reads data.
+    /// If `registry_path` exists it is loaded, so agents survive a restart.
+    pub fn new(admin_key: &str, viewer_token: &str, registry_path: Option<PathBuf>) -> io::Result<Self> {
+        Self::with_thresholds(admin_key, viewer_token, registry_path, Thresholds::default())
+    }
+
+    pub fn with_thresholds(
+        admin_key: &str,
+        viewer_token: &str,
+        registry_path: Option<PathBuf>,
+        thresholds: Thresholds,
+    ) -> io::Result<Self> {
+        let agents: HashMap<String, AgentRecord> = match &registry_path {
+            Some(p) if p.exists() => {
+                // A damaged registry is an error, never silently "no agents".
+                serde_json::from_slice(&std::fs::read(p)?).map_err(io::Error::other)?
+            }
+            _ => HashMap::new(),
+        };
+        Ok(AppState {
+            inner: Arc::new(Inner {
+                admin_hash: sha256_hex(admin_key),
+                viewer_hash: sha256_hex(viewer_token),
+                thresholds,
+                agents: RwLock::new(agents),
+                hosts: RwLock::new(HashMap::new()),
+                registry_path,
+                persist_lock: tokio::sync::Mutex::new(()),
+            }),
+        })
+    }
+
+    fn check(headers: &HeaderMap, expected_hash: &str) -> bool {
+        bearer(headers).is_some_and(|t| secrets_match(&sha256_hex(t), expected_hash))
+    }
+
+    /// Token format is `<agent_id>.<secret>`. Returns the agent id if valid.
+    fn authenticate_agent(&self, headers: &HeaderMap) -> Option<String> {
+        let (id, secret) = bearer(headers)?.split_once('.')?;
+        let agents = self.inner.agents.read().unwrap_or_else(|e| e.into_inner());
+        let record = agents.get(id)?;
+        secrets_match(&sha256_hex(secret), &record.token_hash).then(|| id.to_string())
+    }
+
+    async fn persist(&self) -> io::Result<()> {
+        let Some(path) = &self.inner.registry_path else { return Ok(()) };
+        let _one_at_a_time = self.inner.persist_lock.lock().await;
+
+        // Copy the data out while holding the lock; write the file after releasing it.
+        let json = {
+            let agents = self.inner.agents.read().unwrap_or_else(|e| e.into_inner());
+            serde_json::to_vec_pretty(&*agents).map_err(io::Error::other)?
+        };
+        // Write a temp file, then rename: a crash never leaves a half-written registry.
+        if let Some(dir) = path.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        tokio::fs::write(&tmp, json).await?;
+        tokio::fs::rename(&tmp, path).await
+    }
+}
+
+impl AppState {
+    /// Creates an agent record and returns its one-time token.
+    /// Used by the HTTP `register` handler and by the built-in agent of `--local` mode.
+    pub fn add_agent(&self, hostname: &str) -> Result<RegisterResponse, StatusCode> {
+        validate_hostname(hostname).map_err(|_| StatusCode::BAD_REQUEST)?;
+
+        let agent_id = random_hex(8);
+        let secret = random_hex(32);
+        let mut agents = self.inner.agents.write().unwrap_or_else(|e| e.into_inner());
+        if agents.len() >= MAX_AGENTS {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        agents.insert(
+            agent_id.clone(),
+            AgentRecord { hostname: hostname.to_string(), token_hash: sha256_hex(&secret) },
+        );
+        Ok(RegisterResponse { token: format!("{agent_id}.{secret}"), agent_id })
+    }
+
+    /// Stores one report for an agent that is ALREADY authenticated by the caller.
+    pub fn ingest(&self, agent_id: &str, report: Report) -> Result<(), &'static str> {
+        report.validate()?;
+        let now = Instant::now();
+        let unix = unix_secs();
+        let th = &self.inner.thresholds;
+
+        let mut hosts = self.inner.hosts.write().unwrap_or_else(|e| e.into_inner());
+        // Keyed by the authenticated id, not by the hostname the agent claims.
+        let entry = hosts.entry(agent_id.to_string()).or_insert_with(|| Entry {
+            report: report.clone(),
+            received: now,
+            history: History::default(),
+            tracker: Tracker::default(),
+        });
+        entry.history.record(now, unix, &report.metrics);
+        entry.tracker.update(now, &report.metrics, th);
+        entry.report = report;
+        entry.received = now;
+        Ok(())
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    let agent_routes = Router::new()
+        .route("/api/v1/metrics", post(post_metrics))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_agent));
+
+    let viewer_routes = Router::new()
+        .route("/api/v1/hosts", get(list_hosts))
+        .route("/api/v1/hosts/{agent_id}", get(get_host))
+        .route("/api/v1/hosts/{agent_id}/history", get(get_history))
+        .route("/api/v1/alerts", get(list_alerts))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_viewer));
+
+    let admin_routes = Router::new()
+        .route("/api/v1/register", post(register))
+        .route("/api/v1/agents/{agent_id}", delete(revoke))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
+
+    Router::new()
+        .route("/", get(|| async { page("text/html; charset=utf-8", include_str!("web/index.html")) }))
+        .route("/app.js", get(|| async { page("text/javascript; charset=utf-8", include_str!("web/app.js")) }))
+        .route("/app.css", get(|| async { page("text/css; charset=utf-8", include_str!("web/app.css")) }))
+        .route("/health", get(|| async { "ok" }))
+        .merge(agent_routes)
+        .merge(viewer_routes)
+        .merge(admin_routes)
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(state)
+}
+
+// ---- middleware: runs BEFORE the body is read, so strangers cost us nothing ----
+
+fn unauthorized() -> Response {
+    (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")]).into_response()
+}
+
+async fn require_agent(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
+    match s.authenticate_agent(req.headers()) {
+        Some(id) => {
+            req.extensions_mut().insert(AgentId(id));
+            next.run(req).await
+        }
+        None => unauthorized(),
+    }
+}
+
+async fn require_viewer(State(s): State<AppState>, req: Request, next: Next) -> Response {
+    if AppState::check(req.headers(), &s.inner.viewer_hash) { next.run(req).await } else { unauthorized() }
+}
+
+async fn require_admin(State(s): State<AppState>, req: Request, next: Next) -> Response {
+    if AppState::check(req.headers(), &s.inner.admin_hash) { next.run(req).await } else { unauthorized() }
+}
+
+// ---- handlers ----
+
+/// Static files of the dashboard. Compiled into the program with `include_str!`,
+/// so there is nothing to deploy next to the executable.
+fn page(content_type: &'static str, body: &'static str) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            // Strict: scripts and styles only from our own server, no inline code at all.
+            // Even if an attacker got text into the page, it could not run as a script.
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+                 base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+}
+
+async fn register(
+    State(state): State<AppState>,
+    Json(req): Json<RegisterRequest>,
+) -> Result<(StatusCode, Json<RegisterResponse>), StatusCode> {
+    let response = state.add_agent(&req.hostname)?;
+    if state.persist().await.is_err() {
+        // Could not save: undo, so we never hand out a token that a restart would forget.
+        state.inner.agents.write().unwrap_or_else(|e| e.into_inner()).remove(&response.agent_id);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+async fn revoke(State(state): State<AppState>, Path(agent_id): Path<String>) -> StatusCode {
+    let removed = state.inner.agents.write().unwrap_or_else(|e| e.into_inner()).remove(&agent_id);
+    if removed.is_none() {
+        return StatusCode::NOT_FOUND;
+    }
+    state.inner.hosts.write().unwrap_or_else(|e| e.into_inner()).remove(&agent_id);
+    match state.persist().await {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn post_metrics(
+    State(state): State<AppState>,
+    Extension(AgentId(agent_id)): Extension<AgentId>,
+    Json(report): Json<Report>,
+) -> StatusCode {
+    match state.ingest(&agent_id, report) {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(_) => StatusCode::BAD_REQUEST,
+    }
+}
+
+fn unix_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+async fn list_hosts(State(state): State<AppState>) -> Json<Vec<HostSummary>> {
+    let now = Instant::now();
+    let th = &state.inner.thresholds;
+    let hosts = state.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
+    let mut list: Vec<HostSummary> = hosts
+        .iter()
+        .map(|(id, e)| {
+            let m = &e.report.metrics;
+            let silent = now.duration_since(e.received);
+            let alerts = e.tracker.active(now, silent, m, th);
+            let status = if alerts.iter().any(|a| a.kind == crate::alerts::AlertKind::Offline) {
+                "offline"
+            } else if alerts.is_empty() {
+                "ok"
+            } else {
+                "alert"
+            };
+            HostSummary {
+                agent_id: id.clone(),
+                hostname: e.report.info.hostname.clone(),
+                os: format!("{} {}", e.report.info.os_name, e.report.info.os_version),
+                cpu_percent: m.cpu_percent,
+                mem_percent: m.mem_percent(),
+                disk_percent: m.disk_percent(),
+                last_seen_secs: silent.as_secs(),
+                status,
+                alerts,
+            }
+        })
+        .collect();
+    list.sort_by(|a, b| a.hostname.cmp(&b.hostname).then_with(|| a.agent_id.cmp(&b.agent_id)));
+    Json(list)
+}
+
+async fn list_alerts(State(state): State<AppState>) -> Json<Vec<AlertView>> {
+    let now = Instant::now();
+    let th = &state.inner.thresholds;
+    let hosts = state.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
+    let mut all: Vec<AlertView> = hosts
+        .iter()
+        .flat_map(|(id, e)| {
+            e.tracker
+                .active(now, now.duration_since(e.received), &e.report.metrics, th)
+                .into_iter()
+                .map(|alert| AlertView {
+                    agent_id: id.clone(),
+                    hostname: e.report.info.hostname.clone(),
+                    alert,
+                })
+        })
+        .collect();
+    // Longest-running problems first.
+    all.sort_by_key(|a| std::cmp::Reverse(a.alert.since_secs));
+    Json(all)
+}
+
+async fn get_host(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+) -> Result<Json<Report>, StatusCode> {
+    let hosts = state.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
+    hosts.get(&agent_id).map(|e| Json(e.report.clone())).ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn get_history(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+) -> Result<Json<Vec<Sample>>, StatusCode> {
+    let hosts = state.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
+    hosts.get(&agent_id).map(|e| Json(e.history.samples())).ok_or(StatusCode::NOT_FOUND)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{metrics::Metrics, system_info::SystemInfo};
+    use tokio::net::TcpListener;
+
+    const ADMIN: &str = "admin-key-for-tests";
+    const VIEWER: &str = "viewer-token-for-tests";
+
+    pub(super) fn sample(hostname: &str) -> Report {
+        let info = SystemInfo {
+            hostname: hostname.into(),
+            os_name: "TestOS".into(),
+            os_version: "1".into(),
+            kernel_version: "2".into(),
+            cpu_arch: "x86_64".into(),
+            uptime_secs: 10,
+        };
+        let metrics = Metrics {
+            cpu_percent: 12.5,
+            logical_cores: 4,
+            mem_used: 4,
+            mem_total: 8,
+            disk_used: 1,
+            disk_total: 2,
+            net_rx_per_sec: 0.0,
+            net_tx_per_sec: 0.0,
+            top_processes: vec![],
+        };
+        Report::new(&info, &metrics)
+    }
+
+    async fn start_with(state: AppState) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    async fn start() -> String {
+        start_with(AppState::new(ADMIN, VIEWER, None).unwrap()).await
+    }
+
+    async fn enroll(client: &reqwest::Client, base: &str, hostname: &str) -> RegisterResponse {
+        client
+            .post(format!("{base}/api/v1/register"))
+            .bearer_auth(ADMIN)
+            .json(&serde_json::json!({ "hostname": hostname }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn register_needs_admin_key() {
+        let base = start().await;
+        let c = reqwest::Client::new();
+        let url = format!("{base}/api/v1/register");
+        let body = serde_json::json!({ "hostname": "PC" });
+
+        assert_eq!(c.post(&url).json(&body).send().await.unwrap().status(), 401);
+        assert_eq!(c.post(&url).bearer_auth("wrong").json(&body).send().await.unwrap().status(), 401);
+        // the viewer token must not be able to register agents
+        assert_eq!(c.post(&url).bearer_auth(VIEWER).json(&body).send().await.unwrap().status(), 401);
+        assert_eq!(c.post(&url).bearer_auth(ADMIN).json(&body).send().await.unwrap().status(), 201);
+    }
+
+    #[tokio::test]
+    async fn metrics_need_a_valid_agent_token() {
+        let base = start().await;
+        let c = reqwest::Client::new();
+        let url = format!("{base}/api/v1/metrics");
+        let agent = enroll(&c, &base, "PC-1").await;
+
+        assert_eq!(c.post(&url).json(&sample("PC-1")).send().await.unwrap().status(), 401);
+        assert_eq!(c.post(&url).bearer_auth("nonsense").json(&sample("PC-1")).send().await.unwrap().status(), 401);
+        // right id, wrong secret
+        let forged = format!("{}.{}", agent.agent_id, "0".repeat(64));
+        assert_eq!(c.post(&url).bearer_auth(forged).json(&sample("PC-1")).send().await.unwrap().status(), 401);
+        // admin and viewer tokens are not agent tokens
+        assert_eq!(c.post(&url).bearer_auth(ADMIN).json(&sample("PC-1")).send().await.unwrap().status(), 401);
+        assert_eq!(c.post(&url).bearer_auth(&agent.token).json(&sample("PC-1")).send().await.unwrap().status(), 204);
+    }
+
+    #[tokio::test]
+    async fn reading_needs_the_viewer_token() {
+        let base = start().await;
+        let c = reqwest::Client::new();
+        let agent = enroll(&c, &base, "PC-1").await;
+        c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("PC-1")).send().await.unwrap();
+
+        let url = format!("{base}/api/v1/hosts");
+        assert_eq!(c.get(&url).send().await.unwrap().status(), 401);
+        assert_eq!(c.get(&url).bearer_auth(&agent.token).send().await.unwrap().status(), 401);
+        assert_eq!(c.get(&url).bearer_auth(ADMIN).send().await.unwrap().status(), 401);
+
+        let list: serde_json::Value = c.get(&url).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(list[0]["hostname"], "PC-1");
+        assert_eq!(list[0]["mem_percent"], 50.0);
+
+        let one = format!("{base}/api/v1/hosts/{}", agent.agent_id);
+        let full: Report = c.get(&one).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(full.metrics.logical_cores, 4);
+        let missing = c.get(format!("{base}/api/v1/hosts/nobody")).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(missing.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn two_agents_cannot_overwrite_each_other_by_claiming_a_hostname() {
+        let base = start().await;
+        let c = reqwest::Client::new();
+        let a = enroll(&c, &base, "SAME-NAME").await;
+        let b = enroll(&c, &base, "SAME-NAME").await;
+        for agent in [&a, &b] {
+            c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("SAME-NAME")).send().await.unwrap();
+        }
+        let list: Vec<serde_json::Value> =
+            c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(list.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn revoked_agent_is_locked_out_and_its_data_removed() {
+        let base = start().await;
+        let c = reqwest::Client::new();
+        let agent = enroll(&c, &base, "PC-1").await;
+        let post = || c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("PC-1")).send();
+        assert_eq!(post().await.unwrap().status(), 204);
+
+        let url = format!("{base}/api/v1/agents/{}", agent.agent_id);
+        assert_eq!(c.delete(&url).bearer_auth(VIEWER).send().await.unwrap().status(), 401);
+        assert_eq!(c.delete(&url).bearer_auth(ADMIN).send().await.unwrap().status(), 204);
+        assert_eq!(c.delete(&url).bearer_auth(ADMIN).send().await.unwrap().status(), 404);
+
+        assert_eq!(post().await.unwrap().status(), 401);
+        let list: Vec<serde_json::Value> =
+            c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert!(list.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejects_bad_input_from_a_valid_agent() {
+        let base = start().await;
+        let c = reqwest::Client::new();
+        let agent = enroll(&c, &base, "PC-1").await;
+        let url = format!("{base}/api/v1/metrics");
+
+        let r = c.post(&url).bearer_auth(&agent.token).json(&sample("")).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        let r = c.post(&url).bearer_auth(&agent.token).json(&serde_json::json!({"hello": 1})).send().await.unwrap();
+        assert!(r.status().is_client_error());
+        let big = vec![b' '; MAX_BODY_BYTES + 1];
+        let r = c.post(&url).bearer_auth(&agent.token).header("content-type", "application/json").body(big).send().await.unwrap();
+        assert_eq!(r.status(), 413);
+        // empty hostname cannot be registered either
+        let r = c.post(format!("{base}/api/v1/register")).bearer_auth(ADMIN).json(&serde_json::json!({"hostname": ""})).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+    }
+
+    #[tokio::test]
+    async fn registry_survives_a_restart_and_stores_no_plain_token() {
+        let dir = std::env::temp_dir().join(format!("rm-test-{}", random_hex(6)));
+        let path = dir.join("agents.json");
+        let c = reqwest::Client::new();
+
+        let base1 = start_with(AppState::new(ADMIN, VIEWER, Some(path.clone())).unwrap()).await;
+        let agent = enroll(&c, &base1, "PC-1").await;
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains(&agent.agent_id));
+        let secret = agent.token.split_once('.').unwrap().1;
+        assert!(!saved.contains(secret), "the registry must not contain the secret");
+
+        // "restart": a brand-new server state loaded from the same file
+        let base2 = start_with(AppState::new(ADMIN, VIEWER, Some(path.clone())).unwrap()).await;
+        let r = c.post(format!("{base2}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("PC-1")).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn damaged_registry_is_an_error_not_an_empty_list() {
+        let dir = std::env::temp_dir().join(format!("rm-test-{}", random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agents.json");
+        std::fs::write(&path, "{ this is not json").unwrap();
+        assert!(AppState::new(ADMIN, VIEWER, Some(path)).is_err());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn page_is_public_but_carries_security_headers() {
+        let base = start().await;
+        let r = reqwest::get(format!("{base}/")).await.unwrap();
+        assert_eq!(r.status(), 200);
+        let csp = r.headers()["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("default-src 'none'") && csp.contains("script-src 'self'"));
+        assert!(!csp.contains("unsafe-inline"), "no inline code allowed");
+        let js = reqwest::get(format!("{base}/app.js")).await.unwrap();
+        assert!(js.headers()["content-type"].to_str().unwrap().starts_with("text/javascript"));
+        let css = reqwest::get(format!("{base}/app.css")).await.unwrap();
+        assert!(css.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(reqwest::get(format!("{base}/health")).await.unwrap().status(), 200);
+    }
+
+    fn fast_alerts() -> Thresholds {
+        Thresholds {
+            cpu: 10.0, // the sample has 12.5% CPU, so it breaches at once
+            sustain: std::time::Duration::ZERO,
+            offline_after: std::time::Duration::from_millis(300),
+            ..Thresholds::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn history_and_alerts_are_served_and_protected() {
+        let state = AppState::with_thresholds(ADMIN, VIEWER, None, fast_alerts()).unwrap();
+        let base = start_with(state).await;
+        let c = reqwest::Client::new();
+        let agent = enroll(&c, &base, "PC-1").await;
+        for _ in 0..3 {
+            c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("PC-1")).send().await.unwrap();
+        }
+
+        // history: 3 reports in a row, but only one sample per 10 s is kept
+        let url = format!("{base}/api/v1/hosts/{}/history", agent.agent_id);
+        assert_eq!(c.get(&url).send().await.unwrap().status(), 401);
+        assert_eq!(c.get(&url).bearer_auth(&agent.token).send().await.unwrap().status(), 401);
+        let h: Vec<serde_json::Value> = c.get(&url).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0]["cpu"], 12.5);
+        assert_eq!(h[0]["mem"], 50.0);
+        let r = c.get(format!("{base}/api/v1/hosts/nobody/history")).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+
+        // alerts
+        let url = format!("{base}/api/v1/alerts");
+        assert_eq!(c.get(&url).send().await.unwrap().status(), 401);
+        let alerts: Vec<serde_json::Value> = c.get(&url).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0]["kind"], "cpu");
+        assert_eq!(alerts[0]["hostname"], "PC-1");
+
+        let hosts: Vec<serde_json::Value> =
+            c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(hosts[0]["status"], "alert");
+        assert_eq!(hosts[0]["disk_percent"], 50.0);
+    }
+
+    #[tokio::test]
+    async fn silent_machine_turns_offline() {
+        let state = AppState::with_thresholds(ADMIN, VIEWER, None, fast_alerts()).unwrap();
+        let base = start_with(state).await;
+        let c = reqwest::Client::new();
+        let agent = enroll(&c, &base, "PC-1").await;
+        c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("PC-1")).send().await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let hosts: Vec<serde_json::Value> =
+            c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(hosts[0]["status"], "offline");
+        assert_eq!(hosts[0]["alerts"][0]["kind"], "offline");
+    }
+
+    #[tokio::test]
+    async fn revoking_removes_history_too() {
+        let base = start().await;
+        let c = reqwest::Client::new();
+        let agent = enroll(&c, &base, "PC-1").await;
+        c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("PC-1")).send().await.unwrap();
+        c.delete(format!("{base}/api/v1/agents/{}", agent.agent_id)).bearer_auth(ADMIN).send().await.unwrap();
+        let r = c.get(format!("{base}/api/v1/hosts/{}/history", agent.agent_id)).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn built_in_agent_path_feeds_the_viewer_without_http_or_tokens() {
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        let agent = state.add_agent("LOCAL-PC").unwrap();
+        assert!(state.add_agent("").is_err(), "empty hostname must be refused here too");
+        state.ingest(&agent.agent_id, sample("LOCAL-PC")).unwrap();
+        assert!(state.ingest(&agent.agent_id, sample("")).is_err(), "invalid reports are refused here too");
+
+        let base = start_with(state).await;
+        let c = reqwest::Client::new();
+        let list: Vec<serde_json::Value> =
+            c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["hostname"], "LOCAL-PC");
+        // the built-in agent's token still works over HTTP like any other agent
+        let r = c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("LOCAL-PC")).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+    }
+
+    /// The React build (`web/`, `npm run build`) must produce exactly the files the server serves.
+    #[tokio::test]
+    async fn built_page_and_server_agree_on_file_names() {
+        let base = start().await;
+        let html = reqwest::get(format!("{base}/")).await.unwrap().text().await.unwrap();
+        assert!(html.contains(r#"id="root""#), "index.html must be the React page");
+        assert!(html.contains(r#"src="/app.js""#) && html.contains(r#"href="/app.css""#));
+        assert!(!html.contains("<script>"), "no inline scripts: the CSP would block them");
+        let js = reqwest::get(format!("{base}/app.js")).await.unwrap().text().await.unwrap();
+        assert!(js.len() > 10_000, "app.js looks empty: run `npm run build` in web/");
+    }
+}
