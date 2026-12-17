@@ -1,6 +1,7 @@
 //! "Finder", PERSONAL mode only: looks for big things you may no longer need.
-//! Step 1 finds `node_modules` and Rust `target` folders in your user folder (they come back with
-//! `npm install` / `cargo build`) and reports how big Docker's disk file is. Scanning only reads.
+//! It finds `node_modules` and Rust `target` folders in your user folder (they come back with
+//! `npm install` / `cargo build`), big files, old downloads, and reports how big Docker's disk file is.
+//! Scanning only reads. Folders are deleted; files go to the Recycle Bin (you can put them back).
 //!
 //! Deleting: the page sends the ids of what you ticked (never a path) plus the id of the scan they came from.
 //! Before a folder is deleted it is checked AGAIN: still a plain folder (not a link), still called
@@ -29,6 +30,13 @@ pub const DELETE_LIMIT: Duration = Duration::from_secs(600);
 const MIN_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ITEMS: usize = 100;
 const MAX_DEPTH: usize = 12;
+/// Files from this size up are listed as "big files".
+const BIG_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_BIG: usize = 50;
+/// Old downloads: in the Downloads folder, not changed for this long, and at least this big.
+const OLD_DOWNLOAD_DAYS: u64 = 90;
+const MIN_DOWNLOAD_BYTES: u64 = 1024 * 1024;
+const MAX_DOWNLOADS: usize = 100;
 const CHECK_EVERY: u64 = 256;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
@@ -82,6 +90,25 @@ pub struct DevItem {
     pub unused_days: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    Big,
+    Download,
+}
+
+/// A single file you may no longer need. It goes to the Recycle Bin, never straight to "gone".
+#[derive(Debug, Clone, Serialize)]
+pub struct FileItem {
+    /// Same id space as the dev folders (no overlap) and only valid with the scan's `scan_id`.
+    pub id: u32,
+    pub kind: FileKind,
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+    pub unused_days: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DockerRow {
     #[serde(rename = "type")]
@@ -114,6 +141,7 @@ pub struct FinderResult {
     pub seconds: f64,
     pub stopped_early: bool,
     pub dev: Vec<DevItem>,
+    pub files: Vec<FileItem>,
     pub docker: Docker,
 }
 
@@ -122,8 +150,10 @@ pub struct FinderDeleted {
     pub path: String,
     pub freed_bytes: u64,
     pub skipped_files: u64,
-    /// True when the folder is gone.
+    /// True when the folder or file is gone from where it was.
     pub removed: bool,
+    /// True when it went to the Recycle Bin (files), false when it was deleted (folders).
+    pub recycled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -204,9 +234,12 @@ fn folder_size(root: &Path, started: Instant, limit: Duration, progress: &Atomic
 }
 
 /// Walks the user folder looking for dev folders. Never goes inside a folder it found, or inside AppData and the like.
-fn find_dev(home: &Path, started: Instant, limit: Duration, progress: &AtomicU64) -> (Vec<DevItem>, bool) {
+fn walk(home: &Path, started: Instant, limit: Duration, progress: &AtomicU64) -> (Vec<DevItem>, Vec<FileItem>, bool) {
     let now = SystemTime::now();
     let mut found: Vec<DevItem> = Vec::new();
+    let mut big: Vec<FileItem> = Vec::new();
+    let mut old: Vec<FileItem> = Vec::new();
+    let downloads = home.join("Downloads");
     let mut stack: Vec<(PathBuf, usize)> = vec![(home.to_path_buf(), 0)];
     let mut seen = 0u64;
     let mut early = false;
@@ -223,7 +256,25 @@ fn find_dev(home: &Path, started: Instant, limit: Duration, progress: &AtomicU64
             }
             let path = entry.path();
             let Ok(meta) = path.symlink_metadata() else { continue };
-            if skip_entry(&meta) || !meta.is_dir() {
+            if skip_entry(&meta) {
+                continue;
+            }
+            if !meta.is_dir() {
+                let bytes = meta.len();
+                let days = meta.modified().ok().and_then(|m| now.duration_since(m).ok()).map_or(0, |d| d.as_secs() / DAY.as_secs());
+                let make = |kind| FileItem {
+                    id: 0,
+                    kind,
+                    name: entry.file_name().to_string_lossy().to_string(),
+                    path: path.to_string_lossy().to_string(),
+                    bytes,
+                    unused_days: days,
+                };
+                if meta.is_file() && path.starts_with(&downloads) && days >= OLD_DOWNLOAD_DAYS && bytes >= MIN_DOWNLOAD_BYTES {
+                    old.push(make(FileKind::Download));
+                } else if meta.is_file() && bytes >= BIG_BYTES {
+                    big.push(make(FileKind::Big));
+                }
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -257,10 +308,20 @@ fn find_dev(home: &Path, started: Instant, limit: Duration, progress: &AtomicU64
     }
     found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
     found.truncate(MAX_ITEMS);
+    for list in [&mut big, &mut old] {
+        list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    }
+    big.truncate(MAX_BIG);
+    old.truncate(MAX_DOWNLOADS);
     for (i, item) in found.iter_mut().enumerate() {
         item.id = i as u32;
     }
-    (found, early)
+    let mut files = big;
+    files.extend(old);
+    for (i, item) in files.iter_mut().enumerate() {
+        item.id = (found.len() + i) as u32;
+    }
+    (found, files, early)
 }
 
 /// Docker Desktop's disk file(s). It keeps everything in one file, and cleaning inside Docker does not shrink it.
@@ -329,9 +390,9 @@ fn docker_usage() -> Vec<DockerRow> {
 /// Looks for the dev folders and Docker. Reads only.
 pub fn scan(dirs: &Dirs, limit: Duration, progress: &AtomicU64, ask_docker: bool) -> FinderResult {
     let started = Instant::now();
-    let (dev, stopped_early) = match &dirs.home {
-        Some(home) => find_dev(home, started, limit, progress),
-        None => (vec![], false),
+    let (dev, files, stopped_early) = match &dirs.home {
+        Some(home) => walk(home, started, limit, progress),
+        None => (vec![], vec![], false),
     };
     let docker = Docker {
         disk_files: docker_disk_files(&dirs.local_appdata),
@@ -343,8 +404,53 @@ pub fn scan(dirs: &Dirs, limit: Duration, progress: &AtomicU64, ask_docker: bool
         seconds: started.elapsed().as_secs_f64(),
         stopped_early,
         dev,
+        files,
         docker,
     }
+}
+
+/// How a single file is thrown away. The real one uses the Recycle Bin; tests use their own.
+pub type Trash = fn(&Path) -> std::io::Result<()>;
+
+/// Moves one file to the Recycle Bin (so you can put it back). Fails rather than deleting for good:
+/// if Windows would delete it for good (too big for the bin) it asks you first.
+#[cfg(windows)]
+pub fn recycle(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+    from.extend([0, 0]); // the list ends with a double zero
+    // SAFETY: `op` is plain data we fill in; `from` outlives the call and ends with two zeros.
+    let (code, aborted) = unsafe {
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_WANTNUKEWARNING) as _;
+        let code = SHFileOperationW(&mut op);
+        (code, op.fAnyOperationsAborted != 0)
+    };
+    if code != 0 || aborted {
+        return Err(std::io::Error::other(format!("the Recycle Bin did not take it (code {code})")));
+    }
+    Ok(())
+}
+
+/// No Recycle Bin here: refuse instead of deleting for good.
+#[cfg(not(windows))]
+pub fn recycle(_path: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no Recycle Bin on this system"))
+}
+
+/// Is this file still the one that was listed? (a plain file, not a link, same size, inside your folder)
+fn file_still_ok(dirs: &Dirs, f: &FileItem) -> bool {
+    let path = Path::new(&f.path);
+    let Some(home) = &dirs.home else { return false };
+    if !path.starts_with(home) || (f.kind == FileKind::Download && !path.starts_with(home.join("Downloads"))) {
+        return false;
+    }
+    path.symlink_metadata().is_ok_and(|m| !skip_entry(&m) && m.is_file() && m.len() == f.bytes)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -356,12 +462,39 @@ pub enum DeleteError {
 }
 
 /// Deletes the chosen dev folders. Each one is checked again right before it goes.
-pub fn delete(dirs: &Dirs, result: &FinderResult, ids: &[u32], limit: Duration, progress: &AtomicU64) -> FinderDeleteReport {
+pub fn delete(
+    dirs: &Dirs,
+    result: &FinderResult,
+    ids: &[u32],
+    limit: Duration,
+    progress: &AtomicU64,
+    trash: Trash,
+) -> FinderDeleteReport {
     let started = Instant::now();
     let mut items = Vec::new();
     let mut refused = Vec::new();
     let mut stopped_early = false;
     for id in ids {
+        if let Some(f) = result.files.iter().find(|f| f.id == *id) {
+            if !file_still_ok(dirs, f) {
+                refused.push(f.path.clone());
+                continue;
+            }
+            let path = PathBuf::from(&f.path);
+            let moved = trash(&path).is_ok() && !path.exists();
+            items.push(FinderDeleted {
+                path: f.path.clone(),
+                freed_bytes: if moved { f.bytes } else { 0 },
+                skipped_files: u64::from(!moved),
+                removed: moved,
+                recycled: moved,
+            });
+            if started.elapsed() >= limit {
+                stopped_early = true;
+                break;
+            }
+            continue;
+        }
         let Some(item) = result.dev.iter().find(|d| d.id == *id) else { continue };
         let path = PathBuf::from(&item.path);
         let inside_home = dirs.home.as_ref().is_some_and(|h| path.starts_with(h));
@@ -375,6 +508,7 @@ pub fn delete(dirs: &Dirs, result: &FinderResult, ids: &[u32], limit: Duration, 
             freed_bytes: purged.bytes,
             skipped_files: purged.skipped,
             removed: !path.exists(),
+            recycled: false,
         });
         if purged.early {
             stopped_early = true;
@@ -398,7 +532,7 @@ pub fn check_ids(result: Option<&FinderResult>, scan_id: &str, ids: &[u32]) -> R
     if ids.is_empty() {
         return Err(DeleteError::Nothing);
     }
-    if ids.iter().all(|id| result.dev.iter().any(|d| d.id == *id)) { Ok(()) } else { Err(DeleteError::UnknownId) }
+    if ids.iter().all(|id| result.dev.iter().any(|d| d.id == *id) || result.files.iter().any(|f| f.id == *id)) { Ok(()) } else { Err(DeleteError::UnknownId) }
 }
 
 // ------------------------------------------------------------------ one job at a time, in the background
@@ -432,6 +566,7 @@ struct Shared {
     dirs: Mutex<Option<Dirs>>,
     limit: Mutex<Option<Duration>>,
     ask_docker: Mutex<bool>,
+    trash: Mutex<Trash>,
 }
 
 #[derive(Clone)]
@@ -448,6 +583,7 @@ impl Default for Finder {
                 dirs: Mutex::new(None),
                 limit: Mutex::new(None),
                 ask_docker: Mutex::new(true),
+                trash: Mutex::new(recycle),
             }),
         }
     }
@@ -468,6 +604,11 @@ impl Finder {
     pub fn use_dirs(&self, dirs: Dirs) {
         *self.shared.dirs.lock().unwrap_or_else(|e| e.into_inner()) = Some(dirs);
         *self.shared.ask_docker.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+
+    /// Tests: throw files away this way instead of using the real Recycle Bin.
+    pub fn use_trash(&self, trash: Trash) {
+        *self.shared.trash.lock().unwrap_or_else(|e| e.into_inner()) = trash;
     }
 
     pub fn use_limit(&self, limit: Duration) {
@@ -505,13 +646,14 @@ impl Finder {
         let dirs = self.shared.dirs.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(Dirs::from_env);
         let custom = *self.shared.limit.lock().unwrap_or_else(|e| e.into_inner());
         let ask_docker = *self.shared.ask_docker.lock().unwrap_or_else(|e| e.into_inner());
+        let trash = *self.shared.trash.lock().unwrap_or_else(|e| e.into_inner());
         let before = state.last.clone();
         let shared = self.shared.clone();
         let spawned = std::thread::Builder::new().name("finder-job".into()).spawn(move || {
             let _done = Done(shared.clone());
             lower_priority();
             if let (Some(ids), Some(result)) = (delete_ids, before) {
-                let report = delete(&dirs, &result, &ids, custom.unwrap_or(DELETE_LIMIT), &shared.progress);
+                let report = delete(&dirs, &result, &ids, custom.unwrap_or(DELETE_LIMIT), &shared.progress, trash);
                 let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.report = Some(report);
                 state.deleting = false;
@@ -562,6 +704,10 @@ mod tests {
             o.write(true).custom_flags(0x0200_0000);
         }
         o.open(path).unwrap().set_modified(SystemTime::now() - DAY * days as u32).unwrap();
+    }
+
+    fn fake_trash(path: &Path) -> std::io::Result<()> {
+        fs::remove_file(path)
     }
 
     fn dirs(home: &Path) -> Dirs {
@@ -658,7 +804,7 @@ mod tests {
         let b = project(&home, "b", DevKind::RustTarget, 13);
         let r = quick(&home);
         let id_a = r.dev.iter().find(|d| Path::new(&d.path) == a).unwrap().id;
-        let report = delete(&dirs(&home), &r, &[id_a], Duration::from_secs(30), &AtomicU64::new(0));
+        let report = delete(&dirs(&home), &r, &[id_a], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
         assert_eq!(report.items.len(), 1);
         assert!(report.items[0].removed);
         assert_eq!(report.freed_bytes, (12 * MB + 5) as u64);
@@ -678,7 +824,7 @@ mod tests {
         let r = quick(&home);
         // after the scan, the project file disappears (so it may be something else now)
         fs::remove_file(a.parent().unwrap().join("package.json")).unwrap();
-        let report = delete(&dirs(&home), &r, &[0], Duration::from_secs(30), &AtomicU64::new(0));
+        let report = delete(&dirs(&home), &r, &[0], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
         assert_eq!(report.refused.len(), 1);
         assert_eq!(Path::new(&report.refused[0]), a);
         assert!(a.join("pkg/big.bin").exists(), "nothing deleted");
@@ -686,7 +832,7 @@ mod tests {
         let other = temp();
         let mut fake = r.clone();
         fake.dev[0].path = other.join("node_modules").to_string_lossy().to_string();
-        let report = delete(&dirs(&home), &fake, &[0], Duration::from_secs(30), &AtomicU64::new(0));
+        let report = delete(&dirs(&home), &fake, &[0], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
         assert_eq!(report.refused.len(), 1);
         fs::remove_dir_all(home).unwrap();
         fs::remove_dir_all(other).unwrap();
@@ -717,7 +863,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, a.join("evil")).unwrap();
         let r = quick(&home);
         assert_eq!(r.dev.len(), 1, "the link was not searched");
-        delete(&dirs(&home), &r, &[0], Duration::from_secs(30), &AtomicU64::new(0));
+        delete(&dirs(&home), &r, &[0], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
         assert!(outside.join("node_modules/big.bin").exists(), "the target of a link is never touched");
         fs::remove_dir_all(home).unwrap();
         fs::remove_dir_all(outside).unwrap();
@@ -740,7 +886,7 @@ mod tests {
         assert!(status.success());
         let r = quick(&home);
         assert_eq!(r.dev.len(), 1);
-        delete(&dirs(&home), &r, &[0], Duration::from_secs(30), &AtomicU64::new(0));
+        delete(&dirs(&home), &r, &[0], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
         assert!(outside.join("precious.txt").exists(), "the target of a junction is never touched");
         let _ = fs::remove_dir(a.join("evil"));
         fs::remove_dir_all(home).unwrap();
@@ -786,11 +932,87 @@ mod tests {
     }
 
     #[test]
+    fn big_files_and_old_downloads_are_listed_and_never_twice() {
+        let home = temp();
+        file(&home.join("Videos/movie.mkv"), 101 * MB);
+        file(&home.join("Videos/small.mkv"), 5 * MB);
+        file(&home.join("Downloads/old.iso"), 3 * MB);
+        file(&home.join("Downloads/new.zip"), 3 * MB);
+        file(&home.join("Downloads/tiny-old.txt"), 100);
+        file(&home.join("Downloads/old-and-huge.iso"), 102 * MB);
+        file(&home.join("Documents/notes.txt"), 3 * MB); // old, but not in Downloads
+        for old in ["Downloads/old.iso", "Downloads/tiny-old.txt", "Downloads/old-and-huge.iso", "Documents/notes.txt"] {
+            age(&home.join(old), 120);
+        }
+        let r = quick(&home);
+        let named = |kind: FileKind| r.files.iter().filter(|f| f.kind == kind).map(|f| f.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(named(FileKind::Big), vec!["movie.mkv"]);
+        assert_eq!(named(FileKind::Download), vec!["old-and-huge.iso", "old.iso"], "biggest first");
+        assert!(r.files.iter().all(|f| f.id as usize >= r.dev.len()), "ids never overlap with folders");
+        let ids: std::collections::HashSet<_> = r.files.iter().map(|f| f.id).collect();
+        assert_eq!(ids.len(), r.files.len());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn files_go_to_the_trash_one_by_one_and_only_the_chosen_ones() {
+        let home = temp();
+        file(&home.join("Videos/a.mkv"), 101 * MB);
+        file(&home.join("Videos/b.mkv"), 102 * MB);
+        let r = quick(&home);
+        let a = r.files.iter().find(|f| f.name == "a.mkv").unwrap().id;
+        assert_eq!(check_ids(Some(&r), &r.scan_id, &[a]), Ok(()));
+        let report = delete(&dirs(&home), &r, &[a], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
+        assert_eq!(report.items.len(), 1);
+        assert!(report.items[0].removed && report.items[0].recycled);
+        assert_eq!(report.freed_bytes, (101 * MB) as u64);
+        assert!(!home.join("Videos/a.mkv").exists() && home.join("Videos/b.mkv").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_changed_or_moved_since_the_scan_is_refused() {
+        let home = temp();
+        file(&home.join("Videos/a.mkv"), 101 * MB);
+        file(&home.join("Videos/b.mkv"), 102 * MB);
+        let r = quick(&home);
+        let id = |n: &str| r.files.iter().find(|f| f.name == n).unwrap().id;
+        file(&home.join("Videos/a.mkv"), 103 * MB); // changed after the scan (different size)
+        let report = delete(&dirs(&home), &r, &[id("a.mkv")], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
+        assert_eq!(report.refused.len(), 1);
+        assert!(home.join("Videos/a.mkv").exists());
+        // a path outside your folder, even if the list says so
+        let other = temp();
+        file(&other.join("x.bin"), 101 * MB);
+        let mut fake = r.clone();
+        fake.files[0].path = other.join("x.bin").to_string_lossy().to_string();
+        fake.files[0].bytes = (101 * MB) as u64;
+        let report = delete(&dirs(&home), &fake, &[fake.files[0].id], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
+        assert_eq!(report.refused.len(), 1);
+        assert!(other.join("x.bin").exists());
+        fs::remove_dir_all(home).unwrap();
+        fs::remove_dir_all(other).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_real_recycle_bin_takes_a_file_and_keeps_it_restorable() {
+        let dir = temp();
+        let f = dir.join(format!("rm-recycle-test-{}.txt", random_hex(4)));
+        fs::write(&f, "tiny test file made by the tests, safe to empty").unwrap();
+        recycle(&f).unwrap();
+        assert!(!f.exists(), "gone from its folder (it is in the Recycle Bin)");
+        assert!(recycle(&dir.join("not-there.txt")).is_err(), "a missing file is an error, never a silent success");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn one_job_at_a_time_and_a_delete_is_followed_by_a_new_scan() {
         let home = temp();
         let a = project(&home, "a", DevKind::NodeModules, 12);
         let finder = Finder::default();
         finder.use_dirs(dirs(&home));
+        finder.use_trash(fake_trash);
         finder.start().unwrap();
         for _ in 0..200 {
             if !finder.status().running {

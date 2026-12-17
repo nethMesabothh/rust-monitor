@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AuthError, getJson, postJson, type CleanCategory, type CleanStatus } from "./api";
 import { bytes } from "./format";
 import { took } from "./Disk";
+import { Icon, Info } from "./Icon";
 
 interface Props {
   token: string;
@@ -90,13 +91,17 @@ export function Clean({ token, onAuthError }: Props) {
 
   return (
     <section id="clean">
-      <h2>Free up space</h2>
-      <p className="hint">
-        The scan only measures. Files are deleted only when you tick them, press Delete and confirm. Deleting frees
-        space; it does not make your PC faster by itself. Files that a program is using are skipped.
-      </p>
+      <div className="sectionhead">
+        <h2>Free up space</h2>
+        <Info>
+          The scan only measures. Files are deleted only when you tick them, press Delete and confirm. Deleting frees
+          space; it does not make your PC faster by itself. Files that a program is using are skipped.
+        </Info>
+      </div>
       <div className="actions">
-        <button type="button" disabled={running} onClick={() => void start()}>Scan for files I can delete</button>
+        <button type="button" className="iconbtn" disabled={running} onClick={() => void start()} aria-label="Scan for files I can delete">
+          <Icon name="search" />Scan
+        </button>
       </div>
       {problem && <p role="alert" className="error">{problem}</p>}
       {running && (
@@ -123,15 +128,15 @@ export function Clean({ token, onAuthError }: Props) {
 
       {result && (
         <>
-          <p className="hint">
-            {bytes(result.total_bytes)} could be deleted in total (measured {new Date(result.finished_unix * 1000).toLocaleTimeString()}).
+          <p className="quietline">
+            {bytes(result.total_bytes)} could be deleted in total.
           </p>
           {result.stopped_early && (
             <p role="alert" className="error">Stopped early (time limit). These numbers show only part of it.</p>
           )}
           <table className="plain cleanlist">
             <thead>
-              <tr><th>Delete?</th><th>What</th><th>Size</th><th>Files</th></tr>
+              <tr><th></th><th>What</th><th>Size</th><th>Files</th></tr>
             </thead>
             <tbody>
               {result.categories.map((c) => (
@@ -141,8 +146,7 @@ export function Clean({ token, onAuthError }: Props) {
                       disabled={running || !c.found || c.bytes === 0} onChange={() => toggle(c.id)} />
                   </td>
                   <td>
-                    {c.title}
-                    <div className="hint">{c.note}</div>
+                    {c.title}<Info>{c.note}</Info>
                   </td>
                   <td className="num-cell">{c.found ? bytes(c.bytes) : "-"}</td>
                   <td className="num-cell">{c.found ? c.files.toLocaleString() : "not found"}</td>
@@ -153,8 +157,9 @@ export function Clean({ token, onAuthError }: Props) {
 
           {!asking ? (
             <div className="actions">
-              <button type="button" disabled={running || chosen.length === 0} onClick={() => setAsking(true)}>
-                Delete selected files ({bytes(chosenBytes)})
+              <button type="button" className="iconbtn" disabled={running || chosen.length === 0} onClick={() => setAsking(true)}
+                aria-label={`Delete selected files (${bytes(chosenBytes)})`}>
+                <Icon name="trash" />Delete {bytes(chosenBytes)}
               </button>
             </div>
           ) : (
@@ -163,14 +168,14 @@ export function Clean({ token, onAuthError }: Props) {
                 Delete {bytes(chosenBytes)} from: {chosen.map((c) => c.title).join(", ")}? This cannot be undone.
               </p>
               <div className="actions">
-                <button type="button" onClick={() => void remove()}>Yes, delete these files</button>
+                <button type="button" onClick={() => void remove()} aria-label="Yes, delete these files">Yes</button>
                 <button type="button" className="quiet" onClick={() => setAsking(false)}>Cancel</button>
               </div>
             </div>
           )}
         </>
       )}
-      {!result && !running && <p className="empty">Nothing measured yet. Press the button above.</p>}
+      {!result && !running && <p className="quietline">Nothing measured yet.</p>}
     </section>
   );
 }

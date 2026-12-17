@@ -216,6 +216,15 @@ export interface DevItem {
   unused_days: number;
 }
 
+export interface FileItem {
+  id: number;
+  kind: "big" | "download";
+  name: string;
+  path: string;
+  bytes: number;
+  unused_days: number;
+}
+
 export interface FinderStatus {
   running: boolean;
   deleting?: boolean;
@@ -223,7 +232,7 @@ export interface FinderStatus {
   report?: {
     finished_unix: number;
     seconds: number;
-    items: { path: string; freed_bytes: number; skipped_files: number; removed: boolean }[];
+    items: { path: string; freed_bytes: number; skipped_files: number; removed: boolean; recycled: boolean }[];
     freed_bytes: number;
     skipped_files: number;
     refused: string[];
@@ -235,6 +244,7 @@ export interface FinderStatus {
     seconds: number;
     stopped_early: boolean;
     dev: DevItem[];
+    files: FileItem[];
     docker: {
       disk_files: { path: string; bytes: number }[];
       usage: { type: string; total: string; active: string; size: string; reclaimable: string }[];

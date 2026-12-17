@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { AuthError, getJson, postJson, type FinderStatus } from "./api";
+import { AuthError, getJson, postJson, type FinderStatus, type FileItem } from "./api";
+import { Icon, Info } from "./Icon";
 import { bytes } from "./format";
 import { took } from "./Disk";
 
@@ -12,7 +13,7 @@ const POLL_MS = 1500;
 /** Folders of projects not touched for this long are ticked for you. */
 const TICK_AFTER_DAYS = 60;
 
-const KIND: Record<string, string> = { node_modules: "node_modules", rust_target: "Rust build (target)" };
+const KIND: Record<string, string> = { node_modules: "node_modules", rust_target: "Rust target" };
 
 /** "3 days", "5 months", "2 years": how long the project has been left alone. */
 export function unusedFor(days: number): string {
@@ -97,135 +98,154 @@ export function Finder({ token, onAuthError }: Props) {
       return next;
     });
 
-  const chosen = result?.dev.filter((d) => picked.has(d.id)) ?? [];
-  const chosenBytes = chosen.reduce((sum, d) => sum + d.bytes, 0);
+  const folders = result?.dev ?? [];
+  const files = result?.files ?? [];
+  const chosenFolders = folders.filter((d) => picked.has(d.id));
+  const chosenFiles = files.filter((f) => picked.has(f.id));
+  const chosenBytes = [...chosenFolders, ...chosenFiles].reduce((sum, d) => sum + d.bytes, 0);
+  const nothingPicked = chosenFolders.length + chosenFiles.length === 0;
   const report = status?.report ?? null;
   const docker = result?.docker ?? null;
+  const big = files.filter((f) => f.kind === "big");
+  const downloads = files.filter((f) => f.kind === "download");
+  const empty = result && folders.length === 0 && files.length === 0;
+
+  const fileRows = (list: FileItem[]) =>
+    list.map((f) => (
+      <tr key={f.id}>
+        <td>
+          <input type="checkbox" aria-label={`Move ${f.path} to the Recycle Bin`} checked={picked.has(f.id)}
+            disabled={running} onChange={() => toggle(f.id)} />
+        </td>
+        <td className="name" title={f.path}>{f.name}</td>
+        <td className="num-cell">{bytes(f.bytes)}</td>
+        <td className="num-cell">{unusedFor(f.unused_days)}</td>
+      </tr>
+    ));
 
   return (
     <section id="finder">
-      <h2>Big folders you may not need</h2>
-      <p className="hint">
-        Looks in your user folder for <b>node_modules</b> and Rust <b>target</b> folders (they come back by themselves with
-        npm install or cargo build) and shows how big Docker is. The search only reads. Folders are deleted only when you
-        tick them, press Delete and confirm.
-      </p>
+      <div className="sectionhead">
+        <h2>Big things</h2>
+        <Info>
+          Looks in your user folder for big <b>node_modules</b> and Rust <b>target</b> folders (they come back with npm install
+          or cargo build), big files, and old downloads. Docker is only shown, never cleaned. The search only reads. Folders
+          are deleted for good. Files go to the Recycle Bin, so you can put them back. Nothing is ticked for files.
+        </Info>
+      </div>
       <div className="actions">
-        <button type="button" disabled={running} onClick={() => void start()}>Look for big folders</button>
+        <button type="button" className="iconbtn" disabled={running} onClick={() => void start()} aria-label="Look for big things">
+          <Icon name="search" />Look
+        </button>
       </div>
       {problem && <p role="alert" className="error">{problem}</p>}
       {running && (
-        <p className="hint" role="status">
-          {status?.deleting ? "Deleting" : "Looking"}... {status?.items_seen.toLocaleString()} items so far. You can keep using your PC.
+        <p className="quietline" role="status">
+          {status?.deleting ? "Deleting" : "Looking"}... {status?.items_seen.toLocaleString()} items
         </p>
       )}
 
       {report && !running && (
-        <div className="report" role="status" aria-label="Last delete of folders">
+        <div className="report" role="status" aria-label="Last delete of folders and files">
           <p>
-            <b>Deleted {bytes(report.freed_bytes)}</b> from {report.items.filter((i) => i.removed).length} folder(s) ({took(report.seconds)}).
-            {report.skipped_files > 0 && ` ${report.skipped_files.toLocaleString()} file(s) were skipped because they are in use.`}
+            <b>Freed {bytes(report.freed_bytes)}</b> ({took(report.seconds)}).
+            {report.skipped_files > 0 && ` ${report.skipped_files.toLocaleString()} skipped (in use).`}
           </p>
-          {report.stopped_early && <p className="error">Stopped early (time limit). Run it again to delete more.</p>}
-          {report.refused.length > 0 && <p className="hint">Not touched (no longer a project folder): {report.refused.join(", ")}.</p>}
+          {report.items.some((i) => i.recycled) && <p className="hint">Files are in the Recycle Bin. Empty it to get the space back.</p>}
+          {report.stopped_early && <p className="error">Stopped early (time limit). Run it again to do more.</p>}
+          {report.refused.length > 0 && <p className="hint">Not touched (changed since the search): {report.refused.length}.</p>}
         </div>
       )}
 
       {result && (
         <>
-          {result.stopped_early && (
-            <p role="alert" className="error">Stopped early (time limit). The list may be incomplete.</p>
-          )}
-          {result.dev.length === 0 ? (
-            <p className="hint">No big node_modules or Rust target folders found in your user folder.</p>
-          ) : (
+          {result.stopped_early && <p role="alert" className="error">Stopped early (time limit). The list may be incomplete.</p>}
+          {empty && <p className="quietline">Nothing big found in your user folder.</p>}
+
+          {folders.length > 0 && (
             <>
-              <p className="hint">
-                {bytes(result.dev.reduce((s, d) => s + d.bytes, 0))} in {result.dev.length} folder(s). Folders of projects left
-                alone for {TICK_AFTER_DAYS}+ days are ticked. The project files themselves are never touched.
-              </p>
+              <div className="group"><Icon name="folder" />Project folders<Info>Left alone for {TICK_AFTER_DAYS}+ days are ticked. Your project files are never touched.</Info><span className="total">{bytes(folders.reduce((s, d) => s + d.bytes, 0))}</span></div>
               <table className="plain devlist">
-                <thead>
-                  <tr><th>Delete?</th><th>Project</th><th>Size</th><th>Left alone</th></tr>
-                </thead>
                 <tbody>
-                  {result.dev.map((d) => (
+                  {folders.map((d) => (
                     <tr key={d.id}>
                       <td>
                         <input type="checkbox" aria-label={`Delete ${d.path}`} checked={picked.has(d.id)}
                           disabled={running} onChange={() => toggle(d.id)} />
                       </td>
-                      <td>
-                        {d.project} <span className="hint">({KIND[d.kind] ?? d.kind})</span>
-                        <div className="path" title={d.path}>{d.path}</div>
-                      </td>
+                      <td className="name" title={d.path}>{d.project} <span className="hint">{KIND[d.kind] ?? d.kind}</span></td>
                       <td className="num-cell">{bytes(d.bytes)}</td>
                       <td className="num-cell">{unusedFor(d.unused_days)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              {!asking ? (
-                <div className="actions">
-                  <button type="button" disabled={running || chosen.length === 0} onClick={() => setAsking(true)}>
-                    Delete selected folders ({bytes(chosenBytes)})
-                  </button>
-                </div>
-              ) : (
-                <div className="confirm" role="group" aria-label="Confirm delete of folders">
-                  <p>
-                    Delete {chosen.length} folder(s), {bytes(chosenBytes)} in total? This cannot be undone. You can bring them
-                    back with npm install or cargo build.
-                  </p>
-                  <div className="actions">
-                    <button type="button" onClick={() => void remove()}>Yes, delete these folders</button>
-                    <button type="button" className="quiet" onClick={() => setAsking(false)}>Cancel</button>
-                  </div>
-                </div>
-              )}
             </>
           )}
 
-          {docker && (
-            <div className="docker">
-              <h3>Docker</h3>
-              {docker.disk_files.length === 0 && docker.usage.length === 0 ? (
-                <p className="hint">Docker's disk file was not found on this PC.</p>
-              ) : (
-                <>
-                  {docker.disk_files.map((f) => (
-                    <p key={f.path}>Docker's disk file is <b>{bytes(f.bytes)}</b> <span className="hint">({f.path})</span></p>
-                  ))}
-                  {docker.usage.length > 0 && (
-                    <table className="plain dockerlist">
-                      <thead>
-                        <tr><th>Inside Docker</th><th>Count</th><th>Size</th><th>Could be cleaned</th></tr>
-                      </thead>
-                      <tbody>
-                        {docker.usage.map((u) => (
-                          <tr key={u.type}>
-                            <td>{u.type}</td>
-                            <td className="num-cell">{u.total}</td>
-                            <td className="num-cell">{u.size}</td>
-                            <td className="num-cell">{u.reclaimable}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                  <p className="hint">
-                    This page only shows Docker, it does not clean it. Cleaning inside Docker (for example the commands
-                    <code> docker image prune</code> and <code>docker builder prune</code>) frees space inside the disk file, but
-                    the file itself stays big on your drive. To get the space back: quit Docker Desktop, run
-                    <code> wsl --shutdown</code>, then shrink the file (search for "shrink docker_data.vhdx").
-                  </p>
-                </>
-              )}
+          {big.length > 0 && (
+            <>
+              <div className="group"><Icon name="file" />Big files<span className="total">{bytes(big.reduce((s, d) => s + d.bytes, 0))}</span></div>
+              <table className="plain"><tbody>{fileRows(big)}</tbody></table>
+            </>
+          )}
+
+          {downloads.length > 0 && (
+            <>
+              <div className="group"><Icon name="download" />Old downloads<Info>Files in Downloads not changed for 90+ days.</Info><span className="total">{bytes(downloads.reduce((s, d) => s + d.bytes, 0))}</span></div>
+              <table className="plain"><tbody>{fileRows(downloads)}</tbody></table>
+            </>
+          )}
+
+          {!empty && !asking && (
+            <div className="actions">
+              <button type="button" className="iconbtn" disabled={running || nothingPicked} onClick={() => setAsking(true)}
+                aria-label={`Delete selected (${bytes(chosenBytes)})`}>
+                <Icon name="trash" />Delete {bytes(chosenBytes)}
+              </button>
             </div>
+          )}
+          {asking && (
+            <div className="confirm" role="group" aria-label="Confirm delete">
+              <p>
+                {chosenFolders.length > 0 && `Delete ${chosenFolders.length} folder(s) for good`}
+                {chosenFolders.length > 0 && chosenFiles.length > 0 && " and "}
+                {chosenFiles.length > 0 && `${chosenFolders.length > 0 ? "move" : "Move"} ${chosenFiles.length} file(s) to the Recycle Bin`}
+                {" "}({bytes(chosenBytes)})?
+              </p>
+              <div className="actions">
+                <button type="button" onClick={() => void remove()} aria-label="Yes, delete these">Yes</button>
+                <button type="button" className="quiet" onClick={() => setAsking(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+
+          {docker && (docker.disk_files.length > 0 || docker.usage.length > 0) && (
+            <>
+              <div className="group">
+                <Icon name="box" />Docker
+                <Info>
+                  Only shown, never cleaned here. Cleaning inside Docker (<code>docker image prune</code>, <code>docker builder prune</code>)
+                  frees space inside its disk file, but the file stays big on your drive. To get the space back: quit Docker
+                  Desktop, run <code>wsl --shutdown</code>, then shrink the file (search "shrink docker_data.vhdx").
+                </Info>
+                <span className="total">{bytes(docker.disk_files.reduce((s, f) => s + f.bytes, 0))}</span>
+              </div>
+              {docker.usage.length > 0 && (
+                <table className="plain dockerlist">
+                  <thead><tr><th>Inside Docker</th><th>Size</th><th>Could be cleaned</th></tr></thead>
+                  <tbody>
+                    {docker.usage.map((u) => (
+                      <tr key={u.type}><td>{u.type}</td><td className="num-cell">{u.size}</td><td className="num-cell">{u.reclaimable}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </>
           )}
         </>
       )}
-      {!result && !running && <p className="empty">Nothing searched yet. Press the button above.</p>}
+      {!result && !running && <p className="quietline">Nothing searched yet.</p>}
     </section>
   );
 }

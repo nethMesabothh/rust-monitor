@@ -69,6 +69,7 @@ describe("Disk page: free up space (scan)", () => {
     fakeServer([idle]);
     await openCleanTab();
     await waitFor(() => expect(screen.getByText(/Nothing measured yet/)).toBeTruthy());
+    for (const b of screen.getAllByRole("button", { name: "More info" })) fireEvent.click(b);
     expect(screen.getByText(/The scan only measures/)).toBeTruthy();
     expect(screen.getByText(/does not make your PC faster/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Delete/ })).toBeNull(); // nothing to delete before a scan
@@ -83,6 +84,7 @@ describe("Disk page: free up space (scan)", () => {
     await waitFor(() => expect(screen.getByText("Temp files")).toBeTruthy(), { timeout: 5000 });
     expect(posts).toBe(1);
     expect(screen.getByText("4.0 GB")).toBeTruthy();
+    for (const b of screen.getAllByRole("button", { name: "More info" })) fireEvent.click(b);
     expect(screen.getByText("about Developer download caches")).toBeTruthy();
     expect(screen.getByText("not found")).toBeTruthy(); // the Recycle Bin line on a PC without one
     expect(screen.getByText(/5\.0 GB could be deleted in total/)).toBeTruthy();

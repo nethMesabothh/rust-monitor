@@ -136,3 +136,19 @@ table.cleanlist th:nth-child(1) { width: 11%; }
 table.cleanlist th:nth-child(2) { width: 55%; }
 table.cleanlist th:nth-child(3) { width: 17%; }
 table.cleanlist th:nth-child(4) { width: 17%; }
+
+/* icons and the "?" info button */
+.icon { vertical-align: -3px; flex: none; }
+button .icon { margin-right: .4rem; }
+button.iconbtn { display: inline-flex; align-items: center; }
+.sectionhead { display: flex; align-items: center; gap: .5rem; }
+.sectionhead h2 { margin-right: 0; }
+.sectionhead { margin-top: 0; }
+.info { position: relative; display: inline-block; margin: 0 0 0 .4rem; }
+
+button.infobtn { width: 1.15rem; height: 1.15rem; padding: 0; border-radius: 50%; font-size: .7rem; line-height: 1; color: var(--muted); border-color: var(--line); }
+.infotext { display: block; margin: .5rem 0 0; max-width: 36rem; font-size: .8rem; color: var(--muted); }
+.group { margin: 1.4rem 0 .4rem; display: flex; align-items: center; gap: .4rem; font-size: .8rem; color: var(--muted); }
+.group .total { margin-left: auto; }
+.name { max-width: 30rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quietline { color: var(--muted); font-size: .8rem; margin: .5rem 0; }

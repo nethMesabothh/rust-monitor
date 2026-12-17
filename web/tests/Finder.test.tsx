@@ -20,6 +20,10 @@ const item = (id: number, project: string, bytes: number, days: number, kind = "
 const result = (over: object = {}) => ({
   scan_id: "scan-1", finished_unix: 1_700_000_000, seconds: 2, stopped_early: false,
   dev: [item(0, "oldapp", 3 * 1024 ** 3, 200), item(1, "busy", 1024 ** 3, 2, "rust_target")],
+  files: [
+    { id: 2, kind: "big", name: "movie.mkv", path: "C:\\Users\\me\\Videos\\movie.mkv", bytes: 4 * 1024 ** 3, unused_days: 30 },
+    { id: 3, kind: "download", name: "setup.iso", path: "C:\\Users\\me\\Downloads\\setup.iso", bytes: 2 * 1024 ** 3, unused_days: 400 },
+  ],
   docker: {
     disk_files: [{ path: "C:\\Users\\me\\AppData\\Local\\Docker\\wsl\\disk\\docker_data.vhdx", bytes: 20 * 1024 ** 3 }],
     usage: [{ type: "Images", total: "10", active: "2", size: "5GB", reclaimable: "4GB (80%)" }],
@@ -79,8 +83,8 @@ describe("Finder", () => {
   it("starts a search from the Disk page", async () => {
     fakeServer([idle]);
     await openDisk();
-    await screen.findByText("Nothing searched yet. Press the button above.");
-    fireEvent.click(screen.getByRole("button", { name: "Look for big folders" }));
+    await screen.findByText("Nothing searched yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Look for big things" }));
     await waitFor(() => expect(scans).toBe(1));
   });
 
@@ -91,7 +95,7 @@ describe("Finder", () => {
     const busy = screen.getByLabelText(/Delete .*busy/) as HTMLInputElement;
     await waitFor(() => expect(old.checked).toBe(true));
     expect(busy.checked).toBe(false);
-    expect(screen.getByText(/Docker's disk file is/)).toBeTruthy();
+    expect(screen.getByText("20.0 GB")).toBeTruthy();
     expect(screen.getByText("4GB (80%)")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /prune/i })).toBeNull();
   });
@@ -100,12 +104,12 @@ describe("Finder", () => {
     fakeServer([{ ...idle, result: result() }]);
     await openDisk();
     await waitFor(() => expect((screen.getByLabelText(/Delete .*oldapp/) as HTMLInputElement).checked).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: /Delete selected folders/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
     expect(deletes.length).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(deletes.length).toBe(0);
-    fireEvent.click(screen.getByRole("button", { name: /Delete selected folders/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Yes, delete these folders" }));
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, delete these" }));
     await waitFor(() => expect(deletes.length).toBe(1));
     expect(deletes[0]).toEqual({ scan_id: "scan-1", ids: [0], confirm: true });
   });
@@ -114,13 +118,36 @@ describe("Finder", () => {
     fakeServer([
       {
         ...idle,
-        result: result({ dev: [] }),
+        result: result({ dev: [], files: [] }),
         report: { finished_unix: 1, seconds: 3, items: [{ path: "x", freed_bytes: 3 * 1024 ** 3, skipped_files: 0, removed: true }], freed_bytes: 3 * 1024 ** 3, skipped_files: 2, refused: [], stopped_early: false },
       },
     ]);
     await openDisk();
-    await screen.findByText(/Deleted 3\.0 GB/);
-    expect(screen.getByText(/2 file\(s\) were skipped/)).toBeTruthy();
-    expect(screen.getByText(/No big node_modules/)).toBeTruthy();
+    await screen.findByText(/Freed 3\.0 GB/);
+    expect(screen.getByText(/2 skipped/)).toBeTruthy();
+    expect(screen.getByText(/Nothing big found/)).toBeTruthy();
+  });
+
+  it("never ticks files for you, and files go to the Recycle Bin (asked first, ids only)", async () => {
+    fakeServer([{ ...idle, result: result() }]);
+    await openDisk();
+    const movie = (await screen.findByLabelText(/Move .*movie\.mkv to the Recycle Bin/)) as HTMLInputElement;
+    const iso = screen.getByLabelText(/Move .*setup\.iso/) as HTMLInputElement;
+    expect(movie.checked || iso.checked).toBe(false);
+    fireEvent.click(iso);
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
+    expect(screen.getByText(/Delete 1 folder\(s\) for good and move 1 file\(s\) to the Recycle Bin/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, delete these" }));
+    await waitFor(() => expect(deletes.length).toBe(1));
+    expect(deletes[0]).toEqual({ scan_id: "scan-1", ids: [0, 3], confirm: true });
+  });
+
+  it("keeps long explanations behind a question mark", async () => {
+    fakeServer([{ ...idle, result: result() }]);
+    await openDisk();
+    await screen.findByLabelText(/Delete .*oldapp/);
+    expect(screen.queryByText(/Files go to the Recycle Bin/)).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "More info" })[0]);
+    expect(screen.getByText(/Files go to the Recycle Bin/)).toBeTruthy();
   });
 });
