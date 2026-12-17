@@ -21,6 +21,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/local/process/close", post(process_close))
         .route("/api/v1/local/clean", get(clean_status))
         .route("/api/v1/local/clean/scan", post(clean_scan))
+        .route("/api/v1/local/clean/delete", post(clean_delete))
         .route("/api/v1/local/update", get(update_info))
         .route("/api/v1/local/update/open", post(update_open))
 }
@@ -173,5 +174,31 @@ async fn clean_scan(State(state): State<AppState>) -> Result<(StatusCode, Json<c
         Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.cleaner().status()))),
         Err(crate::cleanup::StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a scan is already running")),
         Err(crate::cleanup::StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start the scan")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteRequest {
+    /// The ids of the categories you ticked. Never a path.
+    ids: Vec<String>,
+    /// Must be true: the page sets it only after you confirmed.
+    confirm: bool,
+}
+
+/// Deletes the chosen categories (fixed places only) in the background and returns at once (202).
+async fn clean_delete(
+    State(state): State<AppState>,
+    Json(request): Json<DeleteRequest>,
+) -> Result<(StatusCode, Json<crate::cleanup::Status>), ApiError> {
+    require_local(&state)?;
+    if !request.confirm {
+        return Err(error(StatusCode::BAD_REQUEST, "deleting needs your confirmation"));
+    }
+    let ids = crate::cleanup::parse_ids(&request.ids).map_err(|why| error(StatusCode::BAD_REQUEST, why))?;
+    match state.cleaner().start_delete(ids) {
+        Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.cleaner().status()))),
+        Err(crate::cleanup::StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a scan or delete is already running")),
+        Err(crate::cleanup::StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start")),
     }
 }

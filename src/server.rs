@@ -851,6 +851,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deleting_cleanup_files_needs_personal_mode_the_token_a_confirmation_and_known_ids() {
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("rm-api-del-{}", random_hex(6)));
+        let t = root.join("Temp");
+        std::fs::create_dir_all(&t).unwrap();
+        let (old, fresh) = (t.join("old.tmp"), t.join("fresh.tmp"));
+        std::fs::write(&old, vec![1u8; 700]).unwrap();
+        std::fs::write(&fresh, vec![1u8; 50]).unwrap();
+        std::fs::File::options().write(true).open(&old).unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 86_400)).unwrap();
+        let outside = root.join("keep.txt");
+        std::fs::write(&outside, "keep").unwrap();
+
+        let client = reqwest::Client::new();
+        let body = serde_json::json!({"ids": ["temp"], "confirm": true});
+        // normal mode: hidden
+        let base = start().await;
+        let r = client.post(format!("{base}/api/v1/local/clean/delete")).bearer_auth(VIEWER).json(&body).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        state.cleaner().use_dirs(crate::cleanup::Dirs { temp: Some(t.clone()), ..Default::default() });
+        let base = start_with(state).await;
+        let r = client.post(format!("{base}/api/v1/local/clean/delete")).json(&body).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+        let post = |b: serde_json::Value| client.post(format!("{base}/api/v1/local/clean/delete")).bearer_auth(VIEWER).json(&b).send();
+        // no confirmation, unknown ids, a path, an empty list, missing fields: all refused, nothing deleted
+        for bad in [
+            serde_json::json!({"ids": ["temp"], "confirm": false}),
+            serde_json::json!({"ids": ["temp"]}),
+            serde_json::json!({"confirm": true}),
+            serde_json::json!({"ids": [], "confirm": true}),
+            serde_json::json!({"ids": ["C:\\Windows"], "confirm": true}),
+            serde_json::json!({"ids": ["temp", "everything"], "confirm": true}),
+            serde_json::json!({"ids": ["temp"], "confirm": true, "path": "C:\\"}),
+        ] {
+            assert!(post(bad.clone()).await.unwrap().status().is_client_error(), "{bad}");
+        }
+        assert!(old.exists() && fresh.exists() && outside.exists(), "refused calls delete nothing");
+
+        let r = post(body.clone()).await.unwrap();
+        assert_eq!(r.status(), 202);
+        let get = || client.get(format!("{base}/api/v1/local/clean")).bearer_auth(VIEWER).send();
+        let mut status = serde_json::Value::Null;
+        for _ in 0..200 {
+            let s: serde_json::Value = get().await.unwrap().json().await.unwrap();
+            if s["running"] == false && !s["report"].is_null() && !s["result"].is_null() {
+                status = s;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(status["report"]["deleted_files"], 1);
+        assert_eq!(status["report"]["freed_bytes"], 700);
+        assert!(!old.exists(), "the old file is deleted");
+        assert!(fresh.exists() && outside.exists(), "fresh files and neighbours stay");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn the_disk_helper_is_personal_mode_only_and_needs_the_viewer_token() {
         let client = reqwest::Client::new();
         // normal mode: hidden

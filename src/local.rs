@@ -189,7 +189,8 @@ fn command(program: &str) -> Command {
 }
 
 pub fn open_url(url: &str) {
-    if std::env::var_os("RUST_MONITOR_NO_BROWSER").is_some_and(|v| !v.is_empty()) {
+    // Unit tests must never open a real browser window (a test once opened a GitHub page on every run).
+    if cfg!(test) || std::env::var_os("RUST_MONITOR_NO_BROWSER").is_some_and(|v| !v.is_empty()) {
         return; // for tests and scripts
     }
     #[cfg(windows)]

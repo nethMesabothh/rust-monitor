@@ -170,8 +170,30 @@ export interface CleanCategory {
   found: boolean;
 }
 
+export interface DeletedItem {
+  id: string;
+  title: string;
+  deleted_files: number;
+  freed_bytes: number;
+  skipped_files: number;
+}
+
+export interface DeleteReport {
+  finished_unix: number;
+  seconds: number;
+  items: DeletedItem[];
+  freed_bytes: number;
+  deleted_files: number;
+  skipped_files: number;
+  refused: string[];
+  stopped_early: boolean;
+}
+
 export interface CleanStatus {
   running: boolean;
+  /** True while the running job is a delete. */
+  deleting?: boolean;
+  report?: DeleteReport | null;
   items_seen: number;
   result: {
     finished_unix: number;
