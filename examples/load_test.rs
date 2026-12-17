@@ -25,8 +25,8 @@ fn sample_report(hostname: String) -> Report {
         cpu_arch: "x86_64".into(),
         uptime_secs: 1,
     };
-    let top_processes = (0..5)
-        .map(|i| ProcessInfo { pid: 100 + i, name: format!("process-{i}.exe"), cpu_percent: 1.5, memory: 1 << 28 })
+    let top_processes: Vec<ProcessInfo> = (0..5)
+        .map(|i| ProcessInfo { pid: 100 + i, name: format!("process-{i}.exe"), cpu_percent: 1.5, memory: 1 << 28, count: 1 })
         .collect();
     let metrics = Metrics {
         cpu_percent: 30.0,
@@ -37,6 +37,7 @@ fn sample_report(hostname: String) -> Report {
         disk_total: 500 << 30,
         net_rx_per_sec: 1000.0,
         net_tx_per_sec: 500.0,
+        top_memory: top_processes.clone(),
         top_processes,
     };
     Report::new(&info, &metrics)

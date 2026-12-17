@@ -129,7 +129,7 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     let rows = m.top_processes.iter().map(|p| {
         Row::new(vec![
-            p.name.clone(),
+            p.label(),
             p.pid.to_string(),
             format!("{:.1}%", p.cpu_percent),
             human_bytes(p.memory),
@@ -144,8 +144,8 @@ pub fn render(frame: &mut Frame, app: &App) {
             Constraint::Length(12),
         ],
     )
-    .header(Row::new(["Process", "PID", "CPU", "Memory"]).style(Style::default().add_modifier(Modifier::BOLD)))
-    .block(Block::default().borders(Borders::ALL).title(" Top processes by CPU "));
+    .header(Row::new(["Program", "PID", "CPU", "Memory"]).style(Style::default().add_modifier(Modifier::BOLD)))
+    .block(Block::default().borders(Borders::ALL).title(" Top programs by CPU "));
     frame.render_widget(table, procs);
 
     frame.render_widget(Paragraph::new(footer_text(app)), footer);
@@ -195,7 +195,8 @@ mod tests {
             disk_total: 500 << 30,
             net_rx_per_sec: 2.4 * 1048576.0,
             net_tx_per_sec: 0.0,
-            top_processes: vec![ProcessInfo { pid: 8420, name: "chrome.exe".into(), cpu_percent: 12.4, memory: 1 << 30 }],
+            top_processes: vec![ProcessInfo { pid: 8420, name: "chrome.exe".into(), cpu_percent: 12.4, memory: 1 << 30, count: 14 }],
+            top_memory: vec![],
         });
         let text = screen_text(&app);
         for needle in ["24.6%", "8 cores", "chrome.exe", "8420", "2.4 MB/s"] {
@@ -217,6 +218,7 @@ mod tests {
                 net_rx_per_sec: 0.0,
                 net_tx_per_sec: 0.0,
                 top_processes: vec![],
+            top_memory: vec![],
             });
         }
         assert_eq!(app.cpu_history.len(), HISTORY_LEN);

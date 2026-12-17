@@ -101,6 +101,7 @@ mod tests {
             net_rx_per_sec: 5.0,
             net_tx_per_sec: 6.0,
             top_processes: vec![],
+            top_memory: vec![],
         }
     }
 

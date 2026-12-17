@@ -5,7 +5,7 @@ use std::{
 
 use serde::Serialize;
 
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, human_bytes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -122,11 +122,30 @@ impl Tracker {
                 let lasted = now.checked_duration_since(since?)?;
                 (lasted >= th.sustain).then(|| Alert {
                     kind,
-                    message: format!("{name} at {value:.0}% (limit {limit:.0}%)"),
+                    message: format!("{name} at {value:.0}% (limit {limit:.0}%){}", cause(kind, latest)),
                     since_secs: lasted.as_secs(),
                 })
             })
             .collect()
+    }
+}
+
+/// A program using less CPU than this is not "the cause" of a CPU alert.
+const MIN_CAUSE_CPU: f32 = 5.0;
+
+/// ": chrome.exe (x14) 40%" for a CPU alert, ": chrome.exe (x14) 3.2 GB" for a memory alert,
+/// or "" when nothing stands out (or the kind has no program to blame, like disk).
+fn cause(kind: AlertKind, m: &Metrics) -> String {
+    match kind {
+        AlertKind::Cpu => match m.top_processes.first() {
+            Some(p) if p.cpu_percent >= MIN_CAUSE_CPU => format!(": {} {:.0}%", p.label(), p.cpu_percent),
+            _ => String::new(),
+        },
+        AlertKind::Memory => match m.top_memory.first() {
+            Some(p) if p.memory > 0 => format!(": {} {}", p.label(), human_bytes(p.memory)),
+            _ => String::new(),
+        },
+        AlertKind::Disk | AlertKind::Offline => String::new(),
     }
 }
 
@@ -145,7 +164,40 @@ mod tests {
             net_rx_per_sec: 0.0,
             net_tx_per_sec: 0.0,
             top_processes: vec![],
+            top_memory: vec![],
         }
+    }
+
+    fn prog(name: &str, cpu: f32, memory: u64, count: u32) -> crate::metrics::ProcessInfo {
+        crate::metrics::ProcessInfo { pid: 1, name: name.into(), cpu_percent: cpu, memory, count }
+    }
+
+    #[test]
+    fn cpu_and_memory_alerts_name_the_program_to_blame() {
+        let th = Thresholds::default();
+        let t0 = Instant::now();
+        let mut tr = Tracker::default();
+        let mut busy = m(95.0, 95);
+        busy.top_processes = vec![prog("chrome.exe", 41.6, 1, 14)];
+        busy.top_memory = vec![prog("code.exe", 3.0, 3 << 30, 1)];
+        tr.update(t0, &busy, &th);
+        let t = t0 + secs(60);
+        tr.update(t, &busy, &th);
+        let a = tr.active(t, secs(0), &busy, &th);
+        let cpu = a.iter().find(|a| a.kind == AlertKind::Cpu).unwrap();
+        let mem = a.iter().find(|a| a.kind == AlertKind::Memory).unwrap();
+        assert_eq!(cpu.message, "CPU at 95% (limit 90%): chrome.exe (x14) 42%");
+        assert_eq!(mem.message, "Memory at 95% (limit 90%): code.exe 3.0 GB");
+    }
+
+    #[test]
+    fn no_program_is_blamed_when_none_stands_out() {
+        let mut quiet = m(95.0, 10);
+        quiet.top_processes = vec![prog("tiny.exe", 1.0, 1, 1)]; // below the blame limit
+        assert_eq!(cause(AlertKind::Cpu, &quiet), "");
+        assert_eq!(cause(AlertKind::Cpu, &m(95.0, 10)), "", "older agent: no process list");
+        assert_eq!(cause(AlertKind::Memory, &m(95.0, 10)), "");
+        assert_eq!(cause(AlertKind::Disk, &quiet), "");
     }
 
     fn secs(n: u64) -> Duration {

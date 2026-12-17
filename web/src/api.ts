@@ -30,6 +30,8 @@ export interface ProcessInfo {
   name: string;
   cpu_percent: number;
   memory: number;
+  /** How many copies of the program run (older servers may not send it). */
+  count?: number;
 }
 
 export interface Report {
@@ -51,6 +53,8 @@ export interface Report {
     net_rx_per_sec: number;
     net_tx_per_sec: number;
     top_processes: ProcessInfo[];
+    /** Absent when the agent is older than this feature. */
+    top_memory?: ProcessInfo[];
   };
 }
 

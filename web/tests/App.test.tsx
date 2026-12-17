@@ -20,7 +20,8 @@ const report = {
   metrics: {
     cpu_percent: 45, logical_cores: 8, mem_used: 8 * 1024 ** 3, mem_total: 16 * 1024 ** 3,
     disk_used: 1, disk_total: 2, net_rx_per_sec: 1000, net_tx_per_sec: 10,
-    top_processes: [{ pid: 8420, name: "chrome.exe", cpu_percent: 12.4, memory: 1024 ** 3 }],
+    top_processes: [{ pid: 8420, name: "chrome.exe", cpu_percent: 12.4, memory: 1024 ** 3, count: 14 }],
+    top_memory: [{ pid: 77, name: "code.exe", cpu_percent: 1, memory: 3 * 1024 ** 3, count: 1 }],
   },
 };
 const history = [
@@ -31,7 +32,7 @@ const history = [
 let calls: { url: string; auth: string | null }[];
 
 /** A fake server: knows which token is valid and answers the 4 URLs the page uses. */
-function fakeServer(validToken: string) {
+function fakeServer(validToken: string, reportBody: unknown = report) {
   calls = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const auth = new Headers(init?.headers).get("Authorization");
@@ -40,7 +41,7 @@ function fakeServer(validToken: string) {
     const body =
       url === "/api/v1/hosts" ? [host]
       : url === "/api/v1/alerts" ? [{ agent_id: "abc123", hostname: HOSTILE, kind: "disk", message: "Disk at 95% (limit 90%)", since_secs: 70 }]
-      : url === "/api/v1/hosts/abc123" ? report
+      : url === "/api/v1/hosts/abc123" ? reportBody
       : url === "/api/v1/hosts/abc123/history" ? history
       : null;
     return body === null ? new Response("", { status: 404 }) : Response.json(body);
@@ -102,11 +103,29 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByText("ALERT")).toBeTruthy());
 
     fireEvent.click(screen.getByText("ALERT").closest("tr")!);
-    await waitFor(() => expect(screen.getByText("chrome.exe")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("chrome.exe (x14)")).toBeTruthy());
     expect(screen.getByText(/up 1d 2h 3m/)).toBeTruthy();
+    expect(screen.getByText("Top programs by memory")).toBeTruthy();
+    expect(screen.getByText("code.exe")).toBeTruthy();
+    expect(screen.getByText("3.0 GB")).toBeTruthy();
     // 4 charts; the network chart has 2 lines (down and up): 5 lines in all
     await waitFor(() => expect(container.querySelectorAll("#detail svg").length).toBe(4));
     await waitFor(() => expect(container.querySelectorAll("#detail polyline").length).toBe(5));
+    expect(container.innerHTML).not.toMatch(/NaN|Infinity|undefined/);
+  });
+
+  it("still works with a report from an older agent (no memory list, no program count)", async () => {
+    const { top_memory: _drop, ...metrics } = report.metrics;
+    const old = {
+      ...report,
+      metrics: { ...metrics, top_processes: [{ pid: 1, name: "old.exe", cpu_percent: 3, memory: 1024 }] },
+    };
+    fakeServer("good", old);
+    const { container } = render(<App initialToken="good" />);
+    await waitFor(() => expect(screen.getByText("ALERT")).toBeTruthy());
+    fireEvent.click(screen.getByText("ALERT").closest("tr")!);
+    await waitFor(() => expect(screen.getByText("old.exe")).toBeTruthy());
+    expect(screen.getByText("No data yet.")).toBeTruthy();
     expect(container.innerHTML).not.toMatch(/NaN|Infinity|undefined/);
   });
 
@@ -117,7 +136,7 @@ describe("App", () => {
     const row = screen.getByText("ALERT").closest("tr")!;
     expect(row.getAttribute("tabindex")).toBe("0");
     fireEvent.keyDown(row, { key: "Enter" });
-    await waitFor(() => expect(screen.getByText("chrome.exe")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("chrome.exe (x14)")).toBeTruthy());
   });
 
   it("reports a network problem without losing the login", async () => {

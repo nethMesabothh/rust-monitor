@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AuthError, getJson, type Report, type Sample } from "./api";
+import { AuthError, getJson, type ProcessInfo, type Report, type Sample } from "./api";
 import { Chart } from "./Chart";
 import { bytes, duration, percent, rate } from "./format";
 
@@ -73,22 +73,39 @@ export function Detail({ agentId, token, onAuthError }: Props) {
             { label: "up", key: "tx", cls: "s4", fmt: rate },
           ]} />
       </div>
-      <h2>Top processes by CPU</h2>
-      <table>
-        <thead>
-          <tr><th>Process</th><th>PID</th><th>CPU</th><th>Memory</th></tr>
-        </thead>
-        <tbody>
-          {m.top_processes.map((p) => (
-            <tr key={p.pid}>
-              <td>{p.name}</td>
-              <td className="num-cell">{p.pid}</td>
-              <td className="num-cell">{p.cpu_percent.toFixed(1)}%</td>
-              <td className="num-cell">{bytes(p.memory)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <Programs title="Top programs by CPU" programs={m.top_processes} />
+      <Programs title="Top programs by memory" programs={m.top_memory ?? []} />
     </section>
+  );
+}
+
+/** Name, with "(x14)" when several copies run: Chrome is one line, not twenty. */
+export function programLabel(p: ProcessInfo): string {
+  return p.count && p.count > 1 ? `${p.name} (x${p.count})` : p.name;
+}
+
+function Programs({ title, programs }: { title: string; programs: ProcessInfo[] }) {
+  return (
+    <>
+      <h2>{title}</h2>
+      {programs.length === 0 ? (
+        <p className="empty">No data yet.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr><th>Program</th><th>CPU</th><th>Memory</th></tr>
+          </thead>
+          <tbody>
+            {programs.map((p) => (
+              <tr key={p.name}>
+                <td>{programLabel(p)}</td>
+                <td className="num-cell">{p.cpu_percent.toFixed(1)}%</td>
+                <td className="num-cell">{bytes(p.memory)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
   );
 }

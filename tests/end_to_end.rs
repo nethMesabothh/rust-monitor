@@ -58,6 +58,7 @@ fn sample_report() -> Report {
         net_rx_per_sec: 0.0,
         net_tx_per_sec: 0.0,
         top_processes: vec![],
+            top_memory: vec![],
     };
     Report::new(&info, &metrics)
 }

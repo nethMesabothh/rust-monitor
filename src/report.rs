@@ -33,7 +33,7 @@ impl Report {
     /// The server must never trust input from the network.
     pub fn validate(&self) -> Result<(), &'static str> {
         validate_hostname(&self.info.hostname)?;
-        if self.metrics.top_processes.len() > MAX_PROCESSES {
+        if self.metrics.top_processes.len() > MAX_PROCESSES || self.metrics.top_memory.len() > MAX_PROCESSES {
             return Err("too many processes");
         }
 
@@ -41,7 +41,7 @@ impl Report {
         let i = &self.info;
         let texts = [&i.os_name, &i.os_version, &i.kernel_version, &i.cpu_arch]
             .into_iter()
-            .chain(self.metrics.top_processes.iter().map(|p| &p.name));
+            .chain(self.metrics.top_processes.iter().chain(&self.metrics.top_memory).map(|p| &p.name));
         if texts.into_iter().any(|t| t.len() > MAX_TEXT_LEN) {
             return Err("a text field is too long");
         }
@@ -49,7 +49,7 @@ impl Report {
         let m = &self.metrics;
         let numbers = [m.cpu_percent as f64, m.net_rx_per_sec, m.net_tx_per_sec]
             .into_iter()
-            .chain(m.top_processes.iter().map(|p| p.cpu_percent as f64));
+            .chain(m.top_processes.iter().chain(&m.top_memory).map(|p| p.cpu_percent as f64));
         if numbers.into_iter().any(|n| !n.is_finite()) {
             return Err("numbers must be finite");
         }
@@ -88,7 +88,8 @@ mod tests {
             disk_total: 2,
             net_rx_per_sec: 0.0,
             net_tx_per_sec: 0.0,
-            top_processes: vec![ProcessInfo { pid: 1, name: "a.exe".into(), cpu_percent: 1.0, memory: 1 }],
+            top_processes: vec![ProcessInfo { pid: 1, name: "a.exe".into(), cpu_percent: 1.0, memory: 1, count: 1 }],
+            top_memory: vec![ProcessInfo { pid: 1, name: "a.exe".into(), cpu_percent: 1.0, memory: 1, count: 1 }],
         };
         Report::new(&info, &metrics)
     }
@@ -101,12 +102,13 @@ mod tests {
     #[test]
     fn every_text_field_is_limited() {
         let long = "x".repeat(MAX_TEXT_LEN + 1);
-        let cases: [fn(&mut Report, String); 5] = [
+        let cases: [fn(&mut Report, String); 6] = [
             |r, s| r.info.os_name = s,
             |r, s| r.info.os_version = s,
             |r, s| r.info.kernel_version = s,
             |r, s| r.info.cpu_arch = s,
             |r, s| r.metrics.top_processes[0].name = s,
+            |r, s| r.metrics.top_memory[0].name = s,
         ];
         for (i, set) in cases.iter().enumerate() {
             let mut r = report();
@@ -130,5 +132,19 @@ mod tests {
         let mut r = report();
         r.metrics.top_processes[0].cpu_percent = f32::INFINITY;
         assert!(r.validate().is_err());
+        let mut r = report();
+        r.metrics.top_memory[0].cpu_percent = f32::NAN;
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn both_top_lists_are_limited_in_length() {
+        for memory_list in [false, true] {
+            let mut r = report();
+            let p = r.metrics.top_processes[0].clone();
+            let list = if memory_list { &mut r.metrics.top_memory } else { &mut r.metrics.top_processes };
+            *list = vec![p; MAX_PROCESSES + 1];
+            assert_eq!(r.validate(), Err("too many processes"), "memory list: {memory_list}");
+        }
     }
 }
