@@ -13,6 +13,8 @@ use crate::local;
 pub const TITLE: &str = "Rust Monitor";
 /// How long to wait for the background monitor to start answering.
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long to wait for our own pid file once the port answers.
+const OURS_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[cfg(windows)]
 const SERVER_EXE: &str = "rust-monitor-server.exe";
@@ -46,6 +48,24 @@ pub fn read_choice(dir: &Path) -> Option<bool> {
 pub fn write_choice(dir: &Path, yes: bool) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     fs::write(choice_path(dir), if yes { "yes" } else { "no" })
+}
+
+/// The port answers, but is it OUR monitor? Another program may be using the port: our monitor then
+/// cannot start, and we must not open its page. Our monitor writes its pid file right after it has the port.
+fn ours_is_running(dir: &Path, addr: SocketAddr) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    while started.elapsed() < OURS_TIMEOUT {
+        if local::running_pid(dir).is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "another program is already using {addr}, so the monitor could not start.\n\n\
+         Close that program, or choose another port by setting RUST_MONITOR_BIND (for example 127.0.0.1:8081).\n\n\
+         Log: {}",
+        local::log_path(dir).display()
+    ))
 }
 
 /// May the app window show this address? Only our own monitor (127.0.0.1 and its port):
@@ -83,6 +103,7 @@ pub fn run(dir: &Path, app_exe: &Path, ask: impl FnOnce() -> bool) -> Result<Str
     if !local::wait_until_up(addr, START_TIMEOUT) {
         return Err(format!("the monitor did not start. Look at the log:\n{}", local::log_path(dir).display()));
     }
+    ours_is_running(dir, addr)?;
 
     // The tray icon of the monitor uses this to start the app ("Open"). Best effort.
     let _ = fs::write(crate::tray::app_path_file(dir), app_exe.display().to_string());
@@ -190,6 +211,19 @@ mod tests {
         ] {
             assert!(!is_own_address(bad, addr), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_port_used_by_another_program_is_reported_not_shown() {
+        let d = temp();
+        let stranger = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // answers like any server would
+        let addr = stranger.local_addr().unwrap();
+        let started = std::time::Instant::now();
+        let err = ours_is_running(&d, addr).unwrap_err();
+        assert!(err.contains("another program") && err.contains("RUST_MONITOR_BIND"), "{err}");
+        assert!(err.contains(&addr.to_string()));
+        assert!(started.elapsed() >= OURS_TIMEOUT, "it waited for our own pid file first");
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

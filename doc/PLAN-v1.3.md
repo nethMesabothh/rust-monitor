@@ -20,7 +20,7 @@ Not in v1.3: code signing (costs money, your decision), single-exe build, batter
 - [x] **R1 Tray icon**: an icon near the clock with a tooltip (CPU, memory, alerts) and a menu:
       Open dashboard (opens the app window) / Quit.
 - [x] **V1** `--version` and the Cargo version say 1.3.0 (today it says 0.1.0).
-- [ ] Docs updated; all tests and clippy pass on Windows and Linux; a zip tested in an empty folder.
+- [x] Docs updated; all tests and clippy pass on Windows and Linux; a zip tested in an empty folder.
 
 ## Rules for this version
 
