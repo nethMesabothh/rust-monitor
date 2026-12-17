@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AuthError, getJson, type ProcessInfo, type Report, type Sample } from "./api";
 import { Chart } from "./Chart";
+import { Meter } from "./Meter";
 import { bytes, duration, percent, rate } from "./format";
 
 interface Props {
@@ -73,6 +74,25 @@ export function Detail({ agentId, token, onAuthError }: Props) {
             { label: "up", key: "tx", cls: "s4", fmt: rate },
           ]} />
       </div>
+      {m.drives && m.drives.length > 0 && (
+        <>
+          <h2>Drives</h2>
+          <table className="plain">
+            <thead>
+              <tr><th>Drive</th><th>Used</th><th>Full</th></tr>
+            </thead>
+            <tbody>
+              {m.drives.map((d) => (
+                <tr key={d.name}>
+                  <td>{d.name}</td>
+                  <td className="num-cell">{bytes(d.used)} of {bytes(d.total)}</td>
+                  <td><Meter value={d.total > 0 ? (d.used * 100) / d.total : 0} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
       <Programs title="Top programs by CPU" programs={m.top_processes} />
       <Programs title="Top programs by memory" programs={m.top_memory ?? []} />
     </section>

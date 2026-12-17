@@ -14,8 +14,8 @@ Not in v1.3: code signing (costs money, your decision), single-exe build, batter
 - [x] **A3 Fallback**: if Windows' WebView2 is missing, the page opens in the normal browser and a message says why.
 - [x] **S1 Startup list**: the page lists what starts at login (name, command, where it comes from, on/off).
 - [x] **S2 Startup on/off**: you can switch a per-user entry off and on again from the page. Reversible.
-- [ ] **D1 Drives**: the page shows each drive (used / total), not only one summed number.
-- [ ] **D2 Disk scan**: a "Scan" button lists the biggest folders and the biggest files in your user folder
+- [x] **D1 Drives**: the page shows each drive (used / total), not only one summed number.
+- [x] **D2 Disk scan**: a "Scan" button lists the biggest folders and the biggest files in your user folder
       (or the whole system drive, slower). Shows only. Nothing is ever deleted.
 - [ ] **R1 Tray icon**: an icon near the clock with a tooltip (CPU, memory, alerts) and a menu:
       Open dashboard (opens the app window) / Quit.

@@ -82,3 +82,11 @@ table.plain th:nth-child(4) { width: 28%; }
 table.plain td { overflow-wrap: anywhere; }
 td.cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; color: var(--muted); }
 table.plain button { white-space: nowrap; }
+
+/* disk helper */
+.actions { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0; }
+#disk h3 { margin: 1.25rem 0 .4rem; font-size: 1rem; }
+table.sizes th:nth-child(1) { width: 56%; }
+table.sizes th:nth-child(2) { width: 14%; }
+table.sizes th:nth-child(3) { width: 30%; }
+td.path { overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; }

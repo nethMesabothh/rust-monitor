@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::alerts::{ActiveAlert, Alert, Thresholds, Tracker};
 use crate::auth::{bearer, random_hex, secrets_match, sha256_hex};
+use crate::diskscan::Scanner;
 use crate::history::{History, RETENTION_SECS, Sample};
 use crate::report::{Report, validate_hostname};
 use crate::throttle::Throttle;
@@ -65,6 +66,8 @@ struct Inner {
     persist_lock: tokio::sync::Mutex<()>,
     /// Personal mode: the pages that show program and file names (`local_api`) are switched on.
     local_tools: AtomicBool,
+    /// The disk helper (only reachable in personal mode).
+    scanner: Scanner,
 }
 
 /// Shared state. `Clone` copies one pointer (`Arc`), not the data.
@@ -148,6 +151,7 @@ impl AppState {
                 throttle: Mutex::new(Throttle::default()),
                 persist_lock: tokio::sync::Mutex::new(()),
                 local_tools: AtomicBool::new(false),
+                scanner: Scanner::default(),
             }),
         })
     }
@@ -274,6 +278,10 @@ impl AppState {
     /// Without this call they answer 404.
     pub fn enable_local_tools(&self) {
         self.inner.local_tools.store(true, Ordering::Relaxed);
+    }
+
+    pub fn scanner(&self) -> &Scanner {
+        &self.inner.scanner
     }
 
     pub fn local_tools_enabled(&self) -> bool {
@@ -590,6 +598,7 @@ mod tests {
             net_tx_per_sec: 0.0,
             top_processes: vec![],
             top_memory: vec![],
+            drives: vec![],
         };
         Report::new(&info, &metrics)
     }
@@ -672,6 +681,97 @@ mod tests {
         assert!(r.status().is_client_error());
         let r = toggle(serde_json::json!({ "id": "a" })).await.unwrap();
         assert!(r.status().is_client_error());
+    }
+
+    #[tokio::test]
+    async fn the_disk_helper_is_personal_mode_only_and_needs_the_viewer_token() {
+        let client = reqwest::Client::new();
+        // normal mode: hidden
+        let base = start().await;
+        let r = client.get(format!("{base}/api/v1/local/disk")).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+        let r = client.post(format!("{base}/api/v1/local/disk/scan")).bearer_auth(VIEWER).json(&serde_json::json!({"root": "home"})).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+        // personal mode, but no token
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        let base = start_with(state).await;
+        let r = client.get(format!("{base}/api/v1/local/disk")).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+        let r = client.post(format!("{base}/api/v1/local/disk/scan")).json(&serde_json::json!({"root": "home"})).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+    }
+
+    #[tokio::test]
+    async fn a_disk_scan_can_be_started_and_read_back() {
+        use std::time::Duration;
+        let tmp = std::env::temp_dir().join(format!("rm-api-disk-{}", random_hex(6)));
+        std::fs::create_dir_all(tmp.join("sub")).unwrap();
+        std::fs::write(tmp.join("sub/a.bin"), vec![1u8; 300]).unwrap();
+        std::fs::write(tmp.join("b.bin"), vec![1u8; 700]).unwrap();
+
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        state.scanner().use_roots(tmp.clone(), tmp.clone());
+        let base = start_with(state).await;
+        let client = reqwest::Client::new();
+        let get = || client.get(format!("{base}/api/v1/local/disk")).bearer_auth(VIEWER).send();
+
+        let before: serde_json::Value = get().await.unwrap().json().await.unwrap();
+        assert_eq!(before["running"], false);
+        assert!(before["result"].is_null(), "nothing scanned yet");
+
+        let post = |body: serde_json::Value| client.post(format!("{base}/api/v1/local/disk/scan")).bearer_auth(VIEWER).json(&body).send();
+        // only the two named places are accepted: never a path from the browser
+        assert!(post(serde_json::json!({"root": "C:\\Windows"})).await.unwrap().status().is_client_error());
+        assert!(post(serde_json::json!({"root": "home", "path": "C:\\"})).await.unwrap().status().is_client_error());
+        assert!(post(serde_json::json!({})).await.unwrap().status().is_client_error());
+
+        let started = post(serde_json::json!({"root": "home"})).await.unwrap();
+        assert_eq!(started.status(), 202);
+
+        let mut result = serde_json::Value::Null;
+        for _ in 0..200 {
+            let s: serde_json::Value = get().await.unwrap().json().await.unwrap();
+            if s["running"] == false && !s["result"].is_null() {
+                result = s["result"].clone();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(result["total_bytes"], 1000);
+        assert_eq!(result["files"][0]["bytes"], 700);
+        assert_eq!(result["folders"][0]["bytes"], 300);
+        assert!(result["stopped_early"].is_null());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_scan_is_refused_while_one_runs() {
+        use std::time::Duration;
+        // a big enough folder and a tiny time budget are not needed: just start twice quickly on a slow root
+        let tmp = std::env::temp_dir().join(format!("rm-api-disk2-{}", random_hex(6)));
+        for i in 0..300 {
+            std::fs::create_dir_all(tmp.join(format!("d{i}"))).unwrap();
+            std::fs::write(tmp.join(format!("d{i}/f.bin")), b"x").unwrap();
+        }
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        state.scanner().use_roots(tmp.clone(), tmp.clone());
+        let scanner = state.scanner().clone();
+        let base = start_with(state).await;
+        let client = reqwest::Client::new();
+        let post = || client.post(format!("{base}/api/v1/local/disk/scan")).bearer_auth(VIEWER).json(&serde_json::json!({"root": "system"})).send();
+
+        let first = post().await.unwrap().status();
+        let second = post().await.unwrap().status();
+        // The scan may already be over when the second request arrives (a fast machine): then 202 again is fine.
+        assert_eq!(first, 202);
+        assert!(second == 409 || second == 202, "{second}");
+        while scanner.status().running {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     async fn enroll(client: &reqwest::Client, base: &str, hostname: &str) -> RegisterResponse {

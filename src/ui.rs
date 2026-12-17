@@ -197,6 +197,7 @@ mod tests {
             net_tx_per_sec: 0.0,
             top_processes: vec![ProcessInfo { pid: 8420, name: "chrome.exe".into(), cpu_percent: 12.4, memory: 1 << 30, count: 14 }],
             top_memory: vec![],
+            drives: vec![],
         });
         let text = screen_text(&app);
         for needle in ["24.6%", "8 cores", "chrome.exe", "8420", "2.4 MB/s"] {
@@ -219,6 +220,7 @@ mod tests {
                 net_tx_per_sec: 0.0,
                 top_processes: vec![],
             top_memory: vec![],
+            drives: vec![],
             });
         }
         assert_eq!(app.cpu_history.len(), HISTORY_LEN);

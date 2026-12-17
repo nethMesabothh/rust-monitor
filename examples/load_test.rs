@@ -38,6 +38,7 @@ fn sample_report(hostname: String) -> Report {
         net_rx_per_sec: 1000.0,
         net_tx_per_sec: 500.0,
         top_memory: top_processes.clone(),
+        drives: vec![],
         top_processes,
     };
     Report::new(&info, &metrics)

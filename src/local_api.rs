@@ -5,6 +5,7 @@ use axum::{Json, Router, extract::State, http::StatusCode, routing::{get, post}}
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    diskscan::{Root, StartError, Status},
     server::AppState,
     startup::{self, StartupEntry, StartupList, SwitchError},
 };
@@ -14,12 +15,22 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/local/info", get(info))
         .route("/api/v1/local/startup", get(startup_list))
         .route("/api/v1/local/startup/toggle", post(startup_toggle))
+        .route("/api/v1/local/disk", get(disk_status))
+        .route("/api/v1/local/disk/scan", post(disk_scan))
 }
 
 #[derive(Serialize)]
 struct Info {
     /// Does this PC have a startup list (Windows only)?
     startup: bool,
+    /// The disk helper works on every system.
+    disk: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScanRequest {
+    root: Root,
 }
 
 #[derive(Deserialize)]
@@ -47,7 +58,7 @@ fn require_local(state: &AppState) -> Result<(), ApiError> {
 
 async fn info(State(state): State<AppState>) -> Result<Json<Info>, ApiError> {
     require_local(&state)?;
-    Ok(Json(Info { startup: cfg!(windows) }))
+    Ok(Json(Info { startup: cfg!(windows), disk: true }))
 }
 
 async fn startup_list(State(state): State<AppState>) -> Result<Json<StartupList>, ApiError> {
@@ -75,5 +86,23 @@ async fn startup_toggle(
         Err(SwitchError::Unknown) => Err(error(StatusCode::NOT_FOUND, "no such startup entry")),
         Err(SwitchError::NotAllowed(why)) => Err(error(StatusCode::FORBIDDEN, why)),
         Err(SwitchError::Failed(why)) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, why)),
+    }
+}
+
+async fn disk_status(State(state): State<AppState>) -> Result<Json<Status>, ApiError> {
+    require_local(&state)?;
+    Ok(Json(state.scanner().status()))
+}
+
+/// Starts a scan and returns at once (202): the scan runs in the background, the page asks for progress.
+async fn disk_scan(
+    State(state): State<AppState>,
+    Json(request): Json<ScanRequest>,
+) -> Result<(StatusCode, Json<Status>), ApiError> {
+    require_local(&state)?;
+    match state.scanner().start(request.root) {
+        Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.scanner().status()))),
+        Err(StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a scan is already running")),
+        Err(StartError::NoSuchFolder) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot find that folder")),
     }
 }

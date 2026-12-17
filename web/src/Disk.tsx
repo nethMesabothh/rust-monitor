@@ -1,0 +1,145 @@
+import { useCallback, useEffect, useState } from "react";
+import { AuthError, getJson, postJson, type DiskStatus, type Report, type SizeEntry } from "./api";
+import { bytes } from "./format";
+import { Meter } from "./Meter";
+
+interface Props {
+  token: string;
+  onAuthError: () => void;
+}
+
+const POLL_MS = 1500;
+
+/** Which folders and files use the most space. Shows only: there is no delete button on purpose. */
+export function Disk({ token, onAuthError }: Props) {
+  const [status, setStatus] = useState<DiskStatus | null>(null);
+  const [drives, setDrives] = useState<Report["metrics"]["drives"]>(undefined);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await getJson<DiskStatus>("/api/v1/local/disk", token));
+      setProblem(null);
+    } catch (e) {
+      if (e instanceof AuthError) onAuthError();
+      else setProblem(`Cannot read the disk scan: ${(e as Error).message}`);
+    }
+  }, [token, onAuthError]);
+
+  useEffect(() => {
+    void load();
+    // The drives of this PC (the built-in agent has the fixed id "local"). Optional: no drives = no table.
+    getJson<Report>("/api/v1/hosts/local", token)
+      .then((r) => setDrives(r.metrics.drives))
+      .catch((e) => e instanceof AuthError && onAuthError());
+  }, [load, token, onAuthError]);
+
+  // While a scan runs, ask for progress.
+  const running = status?.running ?? false;
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => void load(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [running, load]);
+
+  const start = async (root: "home" | "system") => {
+    setProblem(null);
+    try {
+      setStatus(await postJson<DiskStatus>("/api/v1/local/disk/scan", token, { root }));
+    } catch (e) {
+      if (e instanceof AuthError) onAuthError();
+      else setProblem(`Could not start the scan: ${(e as Error).message}`);
+      // Refresh what is shown (a scan may be running), but keep the error message on screen.
+      getJson<DiskStatus>("/api/v1/local/disk", token).then(setStatus).catch(() => undefined);
+    }
+  };
+
+  const result = status?.result ?? null;
+  return (
+    <section id="disk">
+      <h2>What fills my disk?</h2>
+      <p className="hint">
+        Looks at folder and file sizes only. It never opens, changes or deletes anything. It runs at the lowest
+        priority, one scan at a time, and stops after 2 minutes.
+      </p>
+
+      {drives && drives.length > 0 && (
+        <table className="plain">
+          <thead>
+            <tr><th>Drive</th><th>Used</th><th>Full</th></tr>
+          </thead>
+          <tbody>
+            {drives.map((d) => (
+              <tr key={d.name}>
+                <td>{d.name}</td>
+                <td className="num-cell">{bytes(d.used)} of {bytes(d.total)}</td>
+                <td><Meter value={d.total > 0 ? (d.used * 100) / d.total : 0} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <div className="actions">
+        <button type="button" disabled={running} onClick={() => void start("home")}>Scan my user folder</button>
+        <button type="button" disabled={running} onClick={() => void start("system")}>Scan the whole system drive (slower)</button>
+      </div>
+
+      {problem && <p role="alert" className="error">{problem}</p>}
+      {running && (
+        <p className="hint" role="status">
+          Scanning the {status?.root === "system" ? "system drive" : "user folder"}... {status?.entries_seen.toLocaleString()} items so far.
+          You can keep using your PC.
+        </p>
+      )}
+
+      {result && (
+        <>
+          <h3>Result for {result.root}</h3>
+          <p className="hint">
+            {bytes(result.total_bytes)} counted in {result.entries_seen.toLocaleString()} items, {took(result.seconds)}
+            {" "}(finished {new Date(result.finished_unix * 1000).toLocaleTimeString()}).
+            {result.skipped > 0 && ` ${result.skipped.toLocaleString()} item(s) could not be read.`}
+          </p>
+          {result.stopped_early && (
+            <p role="alert" className="error">
+              Stopped early: {result.stopped_early}. These numbers show only part of the disk.
+            </p>
+          )}
+          <Sizes title="Biggest folders" rows={result.folders} total={result.total_bytes} />
+          <Sizes title="Biggest files" rows={result.files} total={result.total_bytes} />
+        </>
+      )}
+      {!result && !running && <p className="empty">No scan yet. Press a button above.</p>}
+    </section>
+  );
+}
+
+/** "12 s" or "1 min 5 s": a scan lasts seconds to two minutes. */
+export function took(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+function Sizes({ title, rows, total }: { title: string; rows: SizeEntry[]; total: number }) {
+  return (
+    <>
+      <h3>{title}</h3>
+      <table className="plain sizes">
+        <thead>
+          <tr><th>Path</th><th>Size</th><th>Share</th></tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 && <tr><td className="empty" colSpan={3}>Nothing found.</td></tr>}
+          {rows.map((r) => (
+            <tr key={r.path}>
+              <td className="path" title={r.path}>{r.path}</td>
+              <td className="num-cell">{bytes(r.bytes)}</td>
+              <td><Meter value={total > 0 ? Math.min(100, (r.bytes * 100) / total) : 0} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}

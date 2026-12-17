@@ -25,6 +25,12 @@ export interface AlertRow extends Alert {
   hostname: string;
 }
 
+export interface DriveInfo {
+  name: string;
+  used: number;
+  total: number;
+}
+
 export interface ProcessInfo {
   pid: number;
   name: string;
@@ -55,6 +61,8 @@ export interface Report {
     top_processes: ProcessInfo[];
     /** Absent when the agent is older than this feature. */
     top_memory?: ProcessInfo[];
+    /** Each drive on its own. Absent when the agent is older than this feature. */
+    drives?: DriveInfo[];
   };
 }
 
@@ -85,6 +93,32 @@ export async function getJson<T>(path: string, token: string): Promise<T> {
 /** Which personal-mode tools this server offers (the call is a 404 in multi-machine mode). */
 export interface LocalInfo {
   startup: boolean;
+  disk: boolean;
+}
+
+export interface SizeEntry {
+  path: string;
+  bytes: number;
+}
+
+export interface ScanResult {
+  root: string;
+  finished_unix: number;
+  seconds: number;
+  total_bytes: number;
+  entries_seen: number;
+  skipped: number;
+  /** Why the scan stopped before the end (the numbers are then only part of the picture). */
+  stopped_early: string | null;
+  folders: SizeEntry[];
+  files: SizeEntry[];
+}
+
+export interface DiskStatus {
+  running: boolean;
+  root: "home" | "system" | null;
+  entries_seen: number;
+  result: ScanResult | null;
 }
 
 export interface StartupEntry {

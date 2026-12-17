@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::metrics::Metrics;
+use crate::metrics::{MAX_DRIVES, Metrics};
 use crate::system_info::SystemInfo;
 
 const MAX_HOSTNAME_LEN: usize = 253;
@@ -36,12 +36,16 @@ impl Report {
         if self.metrics.top_processes.len() > MAX_PROCESSES || self.metrics.top_memory.len() > MAX_PROCESSES {
             return Err("too many processes");
         }
+        if self.metrics.drives.len() > MAX_DRIVES {
+            return Err("too many drives");
+        }
 
         // Without these limits one registered agent could fill the server's memory.
         let i = &self.info;
         let texts = [&i.os_name, &i.os_version, &i.kernel_version, &i.cpu_arch]
             .into_iter()
-            .chain(self.metrics.top_processes.iter().chain(&self.metrics.top_memory).map(|p| &p.name));
+            .chain(self.metrics.top_processes.iter().chain(&self.metrics.top_memory).map(|p| &p.name))
+            .chain(self.metrics.drives.iter().map(|d| &d.name));
         if texts.into_iter().any(|t| t.len() > MAX_TEXT_LEN) {
             return Err("a text field is too long");
         }
@@ -90,6 +94,7 @@ mod tests {
             net_tx_per_sec: 0.0,
             top_processes: vec![ProcessInfo { pid: 1, name: "a.exe".into(), cpu_percent: 1.0, memory: 1, count: 1 }],
             top_memory: vec![ProcessInfo { pid: 1, name: "a.exe".into(), cpu_percent: 1.0, memory: 1, count: 1 }],
+            drives: vec![crate::metrics::DriveInfo { name: "C:\\".into(), used: 1, total: 2 }],
         };
         Report::new(&info, &metrics)
     }
@@ -102,13 +107,14 @@ mod tests {
     #[test]
     fn every_text_field_is_limited() {
         let long = "x".repeat(MAX_TEXT_LEN + 1);
-        let cases: [fn(&mut Report, String); 6] = [
+        let cases: [fn(&mut Report, String); 7] = [
             |r, s| r.info.os_name = s,
             |r, s| r.info.os_version = s,
             |r, s| r.info.kernel_version = s,
             |r, s| r.info.cpu_arch = s,
             |r, s| r.metrics.top_processes[0].name = s,
             |r, s| r.metrics.top_memory[0].name = s,
+            |r, s| r.metrics.drives[0].name = s,
         ];
         for (i, set) in cases.iter().enumerate() {
             let mut r = report();
@@ -135,6 +141,14 @@ mod tests {
         let mut r = report();
         r.metrics.top_memory[0].cpu_percent = f32::NAN;
         assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn the_drive_list_is_limited_in_length() {
+        let mut r = report();
+        let d = r.metrics.drives[0].clone();
+        r.metrics.drives = vec![d; MAX_DRIVES + 1];
+        assert_eq!(r.validate(), Err("too many drives"));
     }
 
     #[test]

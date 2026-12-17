@@ -7,6 +7,7 @@ pub mod alerts;
 pub mod auth;
 pub mod cli;
 pub mod config;
+pub mod diskscan;
 pub mod headless;
 pub mod history;
 pub mod local;

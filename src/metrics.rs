@@ -20,6 +20,34 @@ pub struct Metrics {
     /// Top programs by memory. Reports from older agents do not have it.
     #[serde(default)]
     pub top_memory: Vec<ProcessInfo>,
+    /// Each drive on its own (the numbers above add all of them together).
+    /// Reports from older agents do not have it.
+    #[serde(default)]
+    pub drives: Vec<DriveInfo>,
+}
+
+/// One drive: "C:\" with how much is used and how big it is.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DriveInfo {
+    pub name: String,
+    pub used: u64,
+    pub total: u64,
+}
+
+/// More drives than this are not listed (a damaged or hostile list must not flood the page).
+pub const MAX_DRIVES: usize = 32;
+
+/// Turns the OS disk list into drives: no empty ones (card readers without a card), no duplicates.
+pub fn drive_list(disks: impl IntoIterator<Item = (String, u64, u64)>) -> Vec<DriveInfo> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<DriveInfo> = disks
+        .into_iter()
+        .filter(|(name, total, _)| *total > 0 && seen.insert(name.clone()))
+        .map(|(name, total, free)| DriveInfo { name, used: total.saturating_sub(free), total })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.truncate(MAX_DRIVES);
+    out
 }
 
 /// One PROGRAM: all running copies of the same name added together
@@ -196,6 +224,10 @@ impl Collector {
         });
         let (top_cpu, top_memory) = top_lists(group_programs(raw, cores));
 
+        let drives = drive_list(self.disks.iter().map(|d| {
+            (d.mount_point().to_string_lossy().into_owned(), d.total_space(), d.available_space())
+        }));
+
         Metrics {
             cpu_percent: self.sys.global_cpu_usage(),
             logical_cores: self.sys.cpus().len(),
@@ -207,6 +239,7 @@ impl Collector {
             net_tx_per_sec: tx as f64 / secs,
             top_processes: top_cpu,
             top_memory,
+            drives,
         }
     }
 }
@@ -258,6 +291,7 @@ mod tests {
         assert!(m.mem_total > 0 && m.mem_used <= m.mem_total);
         assert!(m.logical_cores >= 1);
         assert!(!m.top_memory.is_empty() && m.top_memory.len() <= TOP_N);
+        assert!(m.drives.iter().all(|d| d.total > 0 && d.used <= d.total));
         assert!(m.top_processes.iter().all(|p| p.cpu_percent <= 100.0 && p.count >= 1));
     }
 
@@ -321,12 +355,35 @@ mod tests {
     }
 
     #[test]
+    fn drives_skip_empty_and_duplicate_entries_and_sort_by_name() {
+        let list = drive_list([
+            ("D:\\".to_string(), 1000, 400),
+            ("C:\\".to_string(), 2000, 100),
+            ("E:\\".to_string(), 0, 0),      // card reader without a card
+            ("C:\\".to_string(), 2000, 100), // listed twice
+            ("F:\\".to_string(), 10, 50),    // "free" larger than total: never underflows
+        ]);
+        let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["C:\\", "D:\\", "F:\\"]);
+        assert_eq!((list[0].used, list[0].total), (1900, 2000));
+        assert_eq!(list[1].used, 600);
+        assert_eq!(list[2].used, 0);
+    }
+
+    #[test]
+    fn the_drive_list_is_capped() {
+        let many = (0..MAX_DRIVES + 10).map(|i| (format!("/mnt/{i}"), 10, 5));
+        assert_eq!(drive_list(many).len(), MAX_DRIVES);
+    }
+
+    #[test]
     fn a_report_from_an_older_agent_still_loads() {
         let json = r#"{"cpu_percent":1.0,"logical_cores":1,"mem_used":1,"mem_total":2,"disk_used":1,"disk_total":2,
             "net_rx_per_sec":0.0,"net_tx_per_sec":0.0,
             "top_processes":[{"pid":1,"name":"a","cpu_percent":1.0,"memory":5}]}"#;
         let m: Metrics = serde_json::from_str(json).expect("old format");
         assert!(m.top_memory.is_empty());
+        assert!(m.drives.is_empty());
         assert_eq!(m.top_processes[0].count, 1);
     }
 }

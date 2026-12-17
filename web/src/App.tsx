@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AuthError, getJson, type AlertRow, type HostSummary, type LocalInfo } from "./api";
 import { Detail } from "./Detail";
+import { Disk } from "./Disk";
 import { age } from "./format";
 import { Meter } from "./Meter";
 import { Startup } from "./Startup";
@@ -19,7 +20,7 @@ export default function App({ initialToken = null }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   // Personal-mode tools (null = not offered; the call is a 404 in multi-machine mode).
   const [tools, setTools] = useState<LocalInfo | null>(null);
-  const [tab, setTab] = useState<"machines" | "startup">("machines");
+  const [tab, setTab] = useState<"machines" | "startup" | "disk">("machines");
   const [message, setMessage] = useState<{ text: string; error: boolean }>({
     text: "Paste the viewer token printed by the server. It stays in this page's memory only and is never saved.",
     error: false,
@@ -107,18 +108,26 @@ export default function App({ initialToken = null }: Props) {
         {message.text}
       </p>
 
-      {token && tools?.startup && (
+      {token && tools && (tools.startup || tools.disk) && (
         <nav className="tabs" aria-label="Pages">
           <button type="button" aria-current={tab === "machines" ? "page" : undefined} onClick={() => setTab("machines")}>
             Machines
           </button>
-          <button type="button" aria-current={tab === "startup" ? "page" : undefined} onClick={() => setTab("startup")}>
-            Startup
-          </button>
+          {tools.disk && (
+            <button type="button" aria-current={tab === "disk" ? "page" : undefined} onClick={() => setTab("disk")}>
+              Disk
+            </button>
+          )}
+          {tools.startup && (
+            <button type="button" aria-current={tab === "startup" ? "page" : undefined} onClick={() => setTab("startup")}>
+              Startup
+            </button>
+          )}
         </nav>
       )}
 
       {token && tools?.startup && tab === "startup" && <Startup token={token} onAuthError={onAuthError} />}
+      {token && tools?.disk && tab === "disk" && <Disk token={token} onAuthError={onAuthError} />}
 
       {hosts && tab === "machines" && (
         <>
