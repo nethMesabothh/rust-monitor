@@ -29,6 +29,18 @@ Moved up from "Parked" because there is now a real user (the owner) who needs th
 
 Not part of v1.1: anything for several users or several machines.
 
+## v1.2: "who is slow?", click to run, download (the whole list; details in PLAN-v1.2.md)
+
+| # | What | Done when |
+|---|---|---|
+| T1 ✔ | Top programs by CPU and by memory, copies of one program added together | Both tables on the page; old agents still work |
+| T2 ✔ | An alert names the program to blame | "CPU at 95% (limit 90%): chrome.exe (x14) 42%" |
+| T3 ✔ | `rust-monitor-app.exe`: double-click starts the hidden monitor and opens the page | No console window; asks once about start at login |
+| T4 ✔ | An icon built into the programs | Shown in Explorer |
+| T5 | A zip on GitHub Releases that runs on another Windows PC | Unzipped into an empty folder, double-click works |
+
+Not part of v1.2: see the new rows in "Parked" (disk helper, startup list, battery, daily summary, quick actions, tray icon, signing).
+
 ## Must do now (the whole list)
 
 | # | What | Why |
@@ -46,9 +58,16 @@ Each item needs a real need first. Do not start one "just because".
 
 | Idea | Why it is parked |
 |---|---|
-| Save history to disk (survives server restart) | Agents refill the charts within minutes; adds a storage format to maintain |
+| ~~Save history to disk~~ | Done in v1.1 |
+| Disk space helper (what fills the drives; shows only, never deletes) | A different job than "who is slow?" |
+| List of programs that start at login | Needs registry and folder reading; own design |
+| Battery and temperature | Only useful on a laptop; hardware support varies |
+| Daily summary note | Nice to have; no real need yet |
+| Quick action: close a stuck program | Risky; needs a confirmation step |
+| Tray icon (an icon near the clock) | Extra code; the pop-up and the app icon cover most of it |
+| Code signing of the .exe | Costs money; Windows shows "unknown publisher" until then |
 | Remove stale OFFLINE machines from the page | Needs an admin login in the web page; today: `curl -X DELETE` (see deploy/README.md) |
-| Alert thresholds in settings (not in code) | Defaults (90% / 60 s) are sensible; easy to add when someone asks |
+| ~~Alert thresholds in settings~~ | Done in v1.1 |
 | Email / Slack notifications | A server that sends requests needs its own security work |
 | Several users / roles / single sign-on | Big feature; one viewer token is enough for a small team |
 | Dockerfile and CI on GitHub | Needs your decision to start builds on GitHub |

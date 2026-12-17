@@ -2,7 +2,19 @@
 
 You need Rust (`cargo`). Nothing else.
 
-## The easy way: one command
+## The easiest way (Windows): double-click
+
+Download the zip from the project's GitHub Releases page and unzip it into a folder.
+Keep both files together, then double-click **Rust Monitor.exe** (it needs `rust-monitor-server.exe` next to it).
+
+- The first time it asks "Start Rust Monitor automatically when you log in?" (you are asked once).
+- Your browser opens the dashboard, already logged in. Double-click again any time to open it again.
+- Windows may show "Windows protected your PC" because the file is not signed: click **More info**, then **Run anyway**.
+- Building from source instead? `cargo build --release`, then double-click `target\release\rust-monitor-app.exe`.
+- To stop it: `rust-monitor-server.exe --stop` in a terminal. To stop it starting at login:
+  `rust-monitor-server.exe --remove-autostart`.
+
+## The easy way for developers: one command
 
 ```
 cargo run --release --bin rust-monitor-server -- --local

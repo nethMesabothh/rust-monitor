@@ -2,11 +2,14 @@
 
 A small monitoring system written in Rust: an **agent** on each machine collects CPU, memory, disk,
 network and top processes, and a **server** shows all machines in a web dashboard with history and alerts.
-Built step by step to learn Rust. Scope and finish line: [SCOPE.md](SCOPE.md).
+Built step by step to learn Rust. Scope and finish line: [doc/SCOPE.md](doc/SCOPE.md).
 
-**Try it in one command** (needs only `cargo`): see [RUNNING.md](RUNNING.md).
+**Try it in one command** (needs only `cargo`): see [doc/RUNNING.md](doc/RUNNING.md).
 For **your own PC** it can also run hidden at every login, show a pop-up when something is wrong,
 and keep 24 hours of history (`rust-monitor-server --install-autostart`).
+The dashboard shows the **top programs by CPU and by memory** (copies of one program added together),
+and an alert names the program to blame. On Windows you can also just **double-click
+`rust-monitor-app.exe`**: no terminal needed.
 
 ```
 cargo run --release --bin rust-monitor-server -- --local
@@ -44,7 +47,7 @@ cargo run --release --bin rust-monitor-server -- --local
   as text, never as HTML.
 - **Secrets stay out of files:** the agent keeps one token in a private file; the admin key is used once.
 
-Known limits are listed in [SCOPE.md](SCOPE.md) and `deploy/README.md`.
+Known limits are listed in [doc/SCOPE.md](doc/SCOPE.md) and `deploy/README.md`.
 
 ## Quality
 
