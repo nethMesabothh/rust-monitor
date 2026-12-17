@@ -126,3 +126,6 @@ td.act { text-align: right; white-space: nowrap; width: 1%; }
 
 /* "a newer version is out" */
 .update { margin: .75rem 0 0; font-size: .85rem; color: var(--text); border-left: 2px solid var(--accent); padding-left: .75rem; }
+table.cleanlist th:nth-child(1) { width: 66%; }
+table.cleanlist th:nth-child(2) { width: 17%; }
+table.cleanlist th:nth-child(3) { width: 17%; }

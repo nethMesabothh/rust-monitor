@@ -94,6 +94,8 @@ export async function getJson<T>(path: string, token: string): Promise<T> {
 export interface LocalInfo {
   startup: boolean;
   disk: boolean;
+  /** The clean-up helper (older servers do not send it). */
+  clean?: boolean;
 }
 
 export interface SizeEntry {
@@ -156,6 +158,28 @@ export async function postJson<T>(path: string, token: string, body: unknown): P
   }
   if (res.status === 204) return undefined as T; // nothing to read
   return (await res.json()) as T;
+}
+
+export interface CleanCategory {
+  id: string;
+  title: string;
+  note: string;
+  default_on: boolean;
+  files: number;
+  bytes: number;
+  found: boolean;
+}
+
+export interface CleanStatus {
+  running: boolean;
+  items_seen: number;
+  result: {
+    finished_unix: number;
+    seconds: number;
+    categories: CleanCategory[];
+    total_bytes: number;
+    stopped_early: boolean;
+  } | null;
 }
 
 /** Is a newer version out? `problem` is quiet: the page shows nothing for it. */

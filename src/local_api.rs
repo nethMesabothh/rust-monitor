@@ -19,6 +19,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/local/disk", get(disk_status))
         .route("/api/v1/local/disk/scan", post(disk_scan))
         .route("/api/v1/local/process/close", post(process_close))
+        .route("/api/v1/local/clean", get(clean_status))
+        .route("/api/v1/local/clean/scan", post(clean_scan))
         .route("/api/v1/local/update", get(update_info))
         .route("/api/v1/local/update/open", post(update_open))
 }
@@ -38,6 +40,8 @@ struct Info {
     startup: bool,
     /// The disk helper works on every system.
     disk: bool,
+    /// The clean-up helper works on every system.
+    clean: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +75,7 @@ fn require_local(state: &AppState) -> Result<(), ApiError> {
 
 async fn info(State(state): State<AppState>) -> Result<Json<Info>, ApiError> {
     require_local(&state)?;
-    Ok(Json(Info { startup: cfg!(windows), disk: true }))
+    Ok(Json(Info { startup: cfg!(windows), disk: true, clean: true }))
 }
 
 async fn startup_list(State(state): State<AppState>) -> Result<Json<StartupList>, ApiError> {
@@ -153,5 +157,21 @@ async fn update_open(State(state): State<AppState>) -> Result<StatusCode, ApiErr
             Ok(StatusCode::NO_CONTENT)
         }
         None => Err(error(StatusCode::NOT_FOUND, "there is no newer version")),
+    }
+}
+
+/// What the clean-up scan found so far (nothing is deleted by this call or by the scan).
+async fn clean_status(State(state): State<AppState>) -> Result<Json<crate::cleanup::Status>, ApiError> {
+    require_local(&state)?;
+    Ok(Json(state.cleaner().status()))
+}
+
+/// Starts the read-only size scan in the background and returns at once (202).
+async fn clean_scan(State(state): State<AppState>) -> Result<(StatusCode, Json<crate::cleanup::Status>), ApiError> {
+    require_local(&state)?;
+    match state.cleaner().start() {
+        Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.cleaner().status()))),
+        Err(crate::cleanup::StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a scan is already running")),
+        Err(crate::cleanup::StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start the scan")),
     }
 }

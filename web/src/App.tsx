@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthError, getJson, postJson, type AlertRow, type HostSummary, type LocalInfo, type UpdateInfo } from "./api";
 import { Detail } from "./Detail";
+import { Clean } from "./Clean";
 import { Disk } from "./Disk";
 import { age } from "./format";
 import { Meter } from "./Meter";
@@ -22,7 +23,7 @@ export default function App({ initialToken = null }: Props) {
   const [tools, setTools] = useState<LocalInfo | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const opened = useRef(false);
-  const [tab, setTab] = useState<"machines" | "startup" | "disk">("machines");
+  const [tab, setTab] = useState<"machines" | "startup" | "disk" | "clean">("machines");
   const [message, setMessage] = useState<{ text: string; error: boolean }>({
     text: "Paste the viewer token printed by the server. It stays in this page's memory only and is never saved.",
     error: false,
@@ -143,7 +144,7 @@ export default function App({ initialToken = null }: Props) {
         </p>
       )}
 
-      {token && tools && (tools.startup || tools.disk) && (
+      {token && tools && (tools.startup || tools.disk || tools.clean) && (
         <nav className="tabs" aria-label="Pages">
           <button type="button" aria-current={tab === "machines" ? "page" : undefined} onClick={() => setTab("machines")}>
             Machines
@@ -151,6 +152,11 @@ export default function App({ initialToken = null }: Props) {
           {tools.disk && (
             <button type="button" aria-current={tab === "disk" ? "page" : undefined} onClick={() => setTab("disk")}>
               Disk
+            </button>
+          )}
+          {tools.clean && (
+            <button type="button" aria-current={tab === "clean" ? "page" : undefined} onClick={() => setTab("clean")}>
+              Clean
             </button>
           )}
           {tools.startup && (
@@ -162,6 +168,7 @@ export default function App({ initialToken = null }: Props) {
       )}
 
       {token && tools?.startup && tab === "startup" && <Startup token={token} onAuthError={onAuthError} />}
+      {token && tools?.clean && tab === "clean" && <Clean token={token} onAuthError={onAuthError} />}
       {token && tools?.disk && tab === "disk" && <Disk token={token} onAuthError={onAuthError} />}
 
       {hosts && tab === "machines" && (

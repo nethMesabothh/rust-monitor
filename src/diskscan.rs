@@ -104,7 +104,7 @@ impl TopN {
 
 /// Shortcuts and cloud placeholders are not counted: a shortcut would count things twice (or loop),
 /// and a "online-only" cloud file takes no space on this disk although it reports a size.
-fn skip_entry(meta: &fs::Metadata) -> bool {
+pub(crate) fn skip_entry(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -275,7 +275,7 @@ impl Drop for Done {
 }
 
 #[cfg(windows)]
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
     // "Background mode": lowest CPU AND disk priority for this thread, so the PC stays responsive.
     // SAFETY: plain system call on the current thread; the result only matters as a best effort.
@@ -283,7 +283,7 @@ fn lower_priority() {
 }
 
 #[cfg(not(windows))]
-fn lower_priority() {}
+pub(crate) fn lower_priority() {}
 
 fn real_root(root: Root) -> Option<PathBuf> {
     match root {

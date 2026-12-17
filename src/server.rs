@@ -68,6 +68,7 @@ struct Inner {
     local_tools: AtomicBool,
     /// The disk helper (only reachable in personal mode).
     scanner: Scanner,
+    cleaner: crate::cleanup::CleanScanner,
     updater: crate::update::Updater,
 }
 
@@ -153,6 +154,7 @@ impl AppState {
                 persist_lock: tokio::sync::Mutex::new(()),
                 local_tools: AtomicBool::new(false),
                 scanner: Scanner::default(),
+                cleaner: crate::cleanup::CleanScanner::default(),
                 updater: crate::update::Updater::default(),
             }),
         })
@@ -286,6 +288,10 @@ impl AppState {
     pub fn latest_numbers(&self, agent_id: &str) -> Option<(f32, f64)> {
         let hosts = self.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
         hosts.get(agent_id).map(|e| (e.report.metrics.cpu_percent, e.report.metrics.mem_percent()))
+    }
+
+    pub fn cleaner(&self) -> &crate::cleanup::CleanScanner {
+        &self.inner.cleaner
     }
 
     pub fn updater(&self) -> &crate::update::Updater {
@@ -791,6 +797,57 @@ mod tests {
         let (v, _) = case(Some("v999.0.0"), false).await;
         assert_eq!(v["enabled"], false);
         assert_eq!(v["newer"], false);
+    }
+
+    #[tokio::test]
+    async fn the_cleanup_scan_is_personal_mode_only_reads_sizes_and_deletes_nothing() {
+        use std::time::Duration;
+        let tmp = std::env::temp_dir().join(format!("rm-api-clean-{}", random_hex(6)));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let old = tmp.join("old.tmp");
+        std::fs::write(&old, vec![1u8; 700]).unwrap();
+        std::fs::File::options().write(true).open(&old).unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 86_400)).unwrap();
+
+        let client = reqwest::Client::new();
+        // normal mode: hidden; personal mode without a token: refused
+        let base = start().await;
+        let r = client.get(format!("{base}/api/v1/local/clean")).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+        let r = client.post(format!("{base}/api/v1/local/clean/scan")).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        state.cleaner().use_dirs(crate::cleanup::Dirs { temp: Some(tmp.clone()), ..Default::default() });
+        let base = start_with(state).await;
+        let r = client.get(format!("{base}/api/v1/local/clean")).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+        let get = || client.get(format!("{base}/api/v1/local/clean")).bearer_auth(VIEWER).send();
+
+        let before: serde_json::Value = get().await.unwrap().json().await.unwrap();
+        assert_eq!(before["running"], false);
+        assert!(before["result"].is_null());
+
+        // nothing from the page can change what is scanned: a body is ignored, not used as a path
+        let started = client.post(format!("{base}/api/v1/local/clean/scan")).bearer_auth(VIEWER)
+            .json(&serde_json::json!({"path": "C:\\"})).send().await.unwrap();
+        assert_eq!(started.status(), 202);
+
+        let mut result = serde_json::Value::Null;
+        for _ in 0..200 {
+            let s: serde_json::Value = get().await.unwrap().json().await.unwrap();
+            if s["running"] == false && !s["result"].is_null() {
+                result = s["result"].clone();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let temp = result["categories"].as_array().unwrap().iter().find(|c| c["id"] == "temp").unwrap().clone();
+        assert_eq!(temp["bytes"], 700);
+        assert_eq!(temp["files"], 1);
+        assert!(old.exists(), "the scan deletes nothing");
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[tokio::test]
