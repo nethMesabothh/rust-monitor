@@ -15,6 +15,7 @@ pub mod report;
 pub mod reporter;
 pub mod server;
 pub mod system_info;
+pub mod throttle;
 pub mod tls;
 pub mod ui;
 

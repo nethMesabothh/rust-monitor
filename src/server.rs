@@ -1,14 +1,15 @@
 use std::{
     collections::HashMap,
     io,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -20,6 +21,7 @@ use crate::alerts::{Alert, Thresholds, Tracker};
 use crate::auth::{bearer, random_hex, secrets_match, sha256_hex};
 use crate::history::{History, Sample};
 use crate::report::{Report, validate_hostname};
+use crate::throttle::Throttle;
 
 const MAX_AGENTS: usize = 10_000;
 /// Shorter keys are too easy to guess: nothing limits how often someone may try.
@@ -50,6 +52,8 @@ struct Inner {
     /// Latest report per agent id. Memory only.
     hosts: RwLock<HashMap<String, Entry>>,
     registry_path: Option<PathBuf>,
+    /// Wrong tokens per network address.
+    throttle: Mutex<Throttle>,
     /// Makes sure two saves never run at the same time.
     persist_lock: tokio::sync::Mutex<()>,
 }
@@ -139,6 +143,7 @@ impl AppState {
                 agents: RwLock::new(agents),
                 hosts: RwLock::new(HashMap::new()),
                 registry_path,
+                throttle: Mutex::new(Throttle::default()),
                 persist_lock: tokio::sync::Mutex::new(()),
             }),
         })
@@ -270,22 +275,65 @@ fn unauthorized() -> Response {
     (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")]).into_response()
 }
 
+/// The caller's address. It exists only if the server was started with
+/// `into_make_service_with_connect_info::<SocketAddr>()`; otherwise we cannot throttle.
+fn client_ip(req: &Request) -> Option<IpAddr> {
+    req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())
+}
+
+impl AppState {
+    /// `Some(429 response)` if this address sent too many wrong tokens recently.
+    fn blocked(&self, ip: Option<IpAddr>) -> Option<Response> {
+        let wait = self.inner.throttle.lock().unwrap_or_else(|e| e.into_inner()).check(ip?, Instant::now()).err()?;
+        Some((StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, wait.as_secs().max(1).to_string())]).into_response())
+    }
+
+    fn note_failure(&self, ip: Option<IpAddr>) {
+        if let Some(ip) = ip {
+            self.inner.throttle.lock().unwrap_or_else(|e| e.into_inner()).record_failure(ip, Instant::now());
+        }
+    }
+}
+
 async fn require_agent(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
+    let ip = client_ip(&req);
+    if let Some(blocked) = s.blocked(ip) {
+        return blocked;
+    }
     match s.authenticate_agent(req.headers()) {
         Some(id) => {
             req.extensions_mut().insert(AgentId(id));
             next.run(req).await
         }
-        None => unauthorized(),
+        None => {
+            s.note_failure(ip);
+            unauthorized()
+        }
     }
 }
 
 async fn require_viewer(State(s): State<AppState>, req: Request, next: Next) -> Response {
-    if AppState::check(req.headers(), &s.inner.viewer_hash) { next.run(req).await } else { unauthorized() }
+    let hash = s.inner.viewer_hash.clone();
+    guard(&s, req, next, &hash).await
 }
 
 async fn require_admin(State(s): State<AppState>, req: Request, next: Next) -> Response {
-    if AppState::check(req.headers(), &s.inner.admin_hash) { next.run(req).await } else { unauthorized() }
+    let hash = s.inner.admin_hash.clone();
+    guard(&s, req, next, &hash).await
+}
+
+/// Shared by the viewer and admin checks: throttle, verify, count failures.
+async fn guard(s: &AppState, req: Request, next: Next, expected_hash: &str) -> Response {
+    let ip = client_ip(&req);
+    if let Some(blocked) = s.blocked(ip) {
+        return blocked;
+    }
+    if AppState::check(req.headers(), expected_hash) {
+        next.run(req).await
+    } else {
+        s.note_failure(ip);
+        unauthorized()
+    }
 }
 
 // ---- handlers ----
@@ -685,9 +733,16 @@ mod tests {
         let agent = enroll(&c, &base, "PC-1").await;
         c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&sample("PC-1")).send().await.unwrap();
 
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let hosts: Vec<serde_json::Value> =
-            c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        // Offline after 300 ms of silence. Poll for up to 10 s instead of sleeping a fixed time,
+        // so a slow or busy computer cannot make this test fail.
+        let mut hosts: Vec<serde_json::Value> = Vec::new();
+        for _ in 0..100 {
+            hosts = c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+            if hosts[0]["status"] == "offline" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         assert_eq!(hosts[0]["status"], "offline");
         assert_eq!(hosts[0]["alerts"][0]["kind"], "offline");
     }
@@ -775,5 +830,47 @@ mod tests {
         r.info.os_name = "x".repeat(256); // exactly at the limit is fine
         let resp = c.post(format!("{base}/api/v1/metrics")).bearer_auth(&agent.token).json(&r).send().await.unwrap();
         assert_eq!(resp.status(), 204);
+    }
+
+    /// A server that knows the caller's address, like the real one.
+    async fn start_with_ip(state: AppState) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn ten_wrong_tokens_block_the_address_even_for_a_correct_one() {
+        let base = start_with_ip(AppState::new(ADMIN, VIEWER, None).unwrap()).await;
+        let c = reqwest::Client::new();
+        let url = format!("{base}/api/v1/hosts");
+
+        for i in 0..10 {
+            let r = c.get(&url).bearer_auth(format!("wrong-{i}")).send().await.unwrap();
+            assert_eq!(r.status(), 401, "attempt {i}");
+        }
+        // Now blocked: even the right token gets 429 and a Retry-After header.
+        let r = c.get(&url).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 429);
+        let wait: u64 = r.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+        assert!((1..=60).contains(&wait), "retry-after was {wait}");
+        // all protected routes are covered, not just this one
+        assert_eq!(c.post(format!("{base}/api/v1/metrics")).bearer_auth("x").send().await.unwrap().status(), 429);
+        assert_eq!(c.post(format!("{base}/api/v1/register")).bearer_auth(ADMIN).send().await.unwrap().status(), 429);
+        // public routes still work
+        assert_eq!(reqwest::get(format!("{base}/health")).await.unwrap().status(), 200);
+    }
+
+    #[tokio::test]
+    async fn correct_tokens_never_count_as_failures() {
+        let base = start_with_ip(AppState::new(ADMIN, VIEWER, None).unwrap()).await;
+        let c = reqwest::Client::new();
+        for _ in 0..50 {
+            let r = c.get(format!("{base}/api/v1/hosts")).bearer_auth(VIEWER).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+        }
     }
 }

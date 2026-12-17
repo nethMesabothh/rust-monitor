@@ -70,7 +70,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         println!("WARNING: plain HTTP (localhost only). Do not use this in production.");
         print_banner("http", addr, generated, &admin_key, &viewer_token, None);
-        axum_server::bind(addr).handle(handle).serve(app.into_make_service()).await?;
+        axum_server::bind(addr).handle(handle).serve(app.into_make_service_with_connect_info::<SocketAddr>()).await?;
     } else {
         let (cert, key_file) = match (env_nonempty("RUST_MONITOR_TLS_CERT"), env_nonempty("RUST_MONITOR_TLS_KEY")) {
             (Some(c), Some(k)) => (c.into(), k.into()),
@@ -84,7 +84,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         };
         let config = RustlsConfig::from_pem_file(&cert, &key_file).await?;
         print_banner("https", addr, generated, &admin_key, &viewer_token, Some(&cert));
-        axum_server::bind_rustls(addr, config).handle(handle).serve(app.into_make_service()).await?;
+        axum_server::bind_rustls(addr, config)
+            .handle(handle)
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+            .await?;
     }
     println!("stopped");
     Ok(())
@@ -153,7 +156,7 @@ async fn run_local() -> Result<(), Box<dyn Error>> {
         open_browser(&link);
     }
 
-    axum::serve(listener, router(state))
+    axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

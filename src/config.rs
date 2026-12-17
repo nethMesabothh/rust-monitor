@@ -32,7 +32,15 @@ pub fn write_private(path: &std::path::Path, contents: &[u8]) -> std::io::Result
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path)?.write_all(contents)
+    let mut file = options.open(path)?;
+    // `mode()` above only applies when the file is CREATED. If it already existed with looser
+    // permissions (say 0644), tighten them explicitly before any secret goes in.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(contents)
 }
 
 #[cfg(all(test, unix))]
@@ -46,6 +54,13 @@ mod tests {
         super::write_private(&file, b"{}").unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "mode was {mode:o}");
+
+        // A file that already exists with loose permissions must be tightened too.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write_private(&file, b"{\"new\":1}").unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "existing file kept mode {mode:o}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"new\":1}");
         std::fs::remove_dir_all(dir).ok();
     }
 }
