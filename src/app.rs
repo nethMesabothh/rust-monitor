@@ -50,6 +50,49 @@ pub fn write_choice(dir: &Path, yes: bool) -> io::Result<()> {
     fs::write(choice_path(dir), if yes { "yes" } else { "no" })
 }
 
+/// What to do with the copy of the monitor that starts at login (it lives in `bin`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum CopyAction {
+    /// Already the same program.
+    Keep,
+    /// Install the program that sits next to this app (stop, copy, start again).
+    Replace,
+}
+
+/// A newer app must not leave an old copy starting at every login. But an older app must never put an older copy back.
+pub fn copy_action(new_hash: &str, installed_hash: Option<&str>, recorded_version: Option<&str>, my_version: &str) -> CopyAction {
+    match installed_hash {
+        None => CopyAction::Replace, // registered, but the file is gone
+        Some(h) if h == new_hash => CopyAction::Keep,
+        Some(_) if recorded_version.is_some_and(|r| crate::update::is_newer(r, my_version)) => CopyAction::Keep,
+        Some(_) => CopyAction::Replace,
+    }
+}
+
+fn file_hash(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = fs::read(path).ok()?;
+    Some(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// If start-at-login is set up, makes sure the copy that starts at login is the same program as this app's.
+/// Returns true when it was replaced (which also restarted the monitor).
+fn refresh_login_copy(dir: &Path, server: &Path) -> Result<bool, String> {
+    let installed = dir.join("bin").join(server.file_name().ok_or("no file name")?);
+    let recorded = local::installed_version(dir);
+    let action = copy_action(
+        &file_hash(server).ok_or("cannot read the monitor program")?,
+        file_hash(&installed).as_deref(),
+        recorded.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    if action == CopyAction::Keep {
+        return Ok(false);
+    }
+    local::install_autostart_exe(dir, server)?;
+    Ok(true)
+}
+
 /// The port answers, but is it OUR monitor? Another program may be using the port: our monitor then
 /// cannot start, and we must not open its page. Our monitor writes its pid file right after it has the port.
 fn ours_is_running(dir: &Path, addr: SocketAddr) -> Result<(), String> {
@@ -95,6 +138,12 @@ pub fn run(dir: &Path, app_exe: &Path, ask: impl FnOnce() -> bool) -> Result<Str
             local::install_autostart_exe(dir, &server)?; // also starts it now
             installed = true;
         }
+    }
+
+    // Start at login runs a copy in `bin`. A new version of this app must update that copy, or the PC would keep
+    // starting the old monitor after every restart. Best effort: a problem here never stops the app.
+    if !installed && local::autostart_installed() {
+        installed = refresh_login_copy(dir, &server).unwrap_or(false);
     }
 
     if !installed && local::running_pid(dir).is_none() {
@@ -169,6 +218,30 @@ mod tests {
 
         fs::write(d.join(SERVER_EXE), b"x").unwrap();
         assert_eq!(find_server_exe(&app).unwrap(), d.join(SERVER_EXE));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_newer_app_replaces_the_login_copy_but_an_older_app_never_does() {
+        use CopyAction::{Keep, Replace};
+        assert_eq!(copy_action("aaa", Some("aaa"), Some("1.5.0"), "1.6.0"), Keep, "the same program");
+        assert_eq!(copy_action("new", Some("old"), Some("1.4.0"), "1.5.0"), Replace, "a newer app");
+        assert_eq!(copy_action("new", Some("old"), Some("1.5.0"), "1.5.0"), Replace, "same version, other build (a rebuild)");
+        assert_eq!(copy_action("new", Some("old"), None, "1.5.0"), Replace, "copy from before versions were recorded");
+        assert_eq!(copy_action("old", Some("new"), Some("1.6.0"), "1.5.0"), Keep, "an older app must not go back");
+        assert_eq!(copy_action("new", None, Some("1.6.0"), "1.5.0"), Replace, "the copy is gone: put one back");
+        assert_eq!(copy_action("new", Some("old"), Some("garbage"), "1.5.0"), Replace, "unreadable record");
+    }
+
+    #[test]
+    fn the_hash_of_a_file_changes_with_its_content() {
+        let d = temp();
+        fs::write(d.join("a"), b"one").unwrap();
+        fs::write(d.join("b"), b"one").unwrap();
+        fs::write(d.join("c"), b"two").unwrap();
+        assert_eq!(file_hash(&d.join("a")), file_hash(&d.join("b")));
+        assert_ne!(file_hash(&d.join("a")), file_hash(&d.join("c")));
+        assert_eq!(file_hash(&d.join("missing")), None);
         fs::remove_dir_all(d).unwrap();
     }
 

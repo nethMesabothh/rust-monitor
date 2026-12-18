@@ -309,9 +309,16 @@ pub fn install_autostart_exe(dir: &Path, me: &Path) -> Result<String, String> {
     let installed = bin_dir.join(me.file_name().ok_or("no file name")?);
     fs::copy(me, &installed).map_err(|e| format!("cannot copy the program to {}: {e}", installed.display()))?;
 
+    // Remember which version this copy is, so an older app never puts an older copy back.
+    let _ = fs::write(bin_dir.join("installed-version"), env!("CARGO_PKG_VERSION"));
     register_autostart(&installed)?;
     spawn_background(&installed, dir).map_err(|e| format!("installed, but could not start it now: {e}"))?;
     Ok(format!("installed {}", installed.display()))
+}
+
+/// The version of the program in `bin` (the copy that starts at login), if it was recorded.
+pub fn installed_version(dir: &Path) -> Option<String> {
+    fs::read_to_string(dir.join("bin").join("installed-version")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
 pub fn remove_autostart(dir: &Path) -> Result<String, String> {
