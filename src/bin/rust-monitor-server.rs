@@ -5,7 +5,7 @@ use rust_monitor::{
     alerts::Watcher,
     auth::random_hex,
     config::{data_dir, env_nonempty},
-    local, monitor, notify,
+    local, monitor, notify, workspace,
     logger::Logger,
     report::Report,
     server::{AppState, router},
@@ -230,6 +230,18 @@ async fn run_local(dir: &std::path::Path, quiet: bool) -> Result<(), Box<dyn Err
     if settings.notifications && env_nonempty("RUST_MONITOR_NO_NOTIFY").is_none() {
         spawn_notifier(state.clone());
     }
+    // Remembers which programs are open and where their windows are (this PC only; switch off in settings.json).
+    let recorder = if settings.workspace_snapshots && env_nonempty("RUST_MONITOR_NO_WORKSPACE").is_none() {
+        match workspace::Recorder::start(&local::workspace_dir(dir), workspace::real_source(), workspace::Config::default()) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                log.log(&format!("workspace snapshots are off: {e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
         format!("cannot listen on {addr}: {e}\nIs another copy running? Stop it with: rust-monitor-server --stop")
@@ -262,6 +274,9 @@ async fn run_local(dir: &std::path::Path, quiet: bool) -> Result<(), Box<dyn Err
         })
         .await?;
     state.save_history(&history_file).await?;
+    if let Some(recorder) = recorder {
+        recorder.stop(); // one last picture
+    }
     #[cfg(windows)]
     if let Some(tray) = tray {
         tray.close(); // takes the icon out of the tray

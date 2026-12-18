@@ -31,6 +31,9 @@ pub fn dir() -> PathBuf {
 pub fn settings_path(dir: &Path) -> PathBuf {
     dir.join("settings.json")
 }
+pub fn workspace_dir(dir: &Path) -> PathBuf {
+    dir.join("workspace")
+}
 pub fn history_path(dir: &Path) -> PathBuf {
     dir.join("history.json")
 }

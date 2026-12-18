@@ -1,5 +1,7 @@
 # Plan for v1.6: Workspace recovery ("Rewind")
 
+**v1.6 = steps 1 to 3 only** (decided). Steps 4 to 6 are v1.7.
+
 Goal: after a restart, a crash or a power cut, you see what was open and bring it back with one click.
 This is about putting your **workspace** back (apps and where their windows were). It does not restore the
 computer's memory, unsaved documents or running network connections.
@@ -46,7 +48,7 @@ computer's memory, unsaved documents or running network connections.
 
 ## Steps (each one finished and checked before the next)
 
-1. **Snapshot engine (no screen yet).** Finds your open windows, the program behind each, and the window layout.
+1. **Snapshot engine (no screen yet). BUILT.** Finds your open windows, the program behind each, and the window layout.
    Saves it safely every 30 seconds and on lock / sleep / shutdown. Keeps the last good one and the last 10 sessions.
    Tests use programs we start ourselves (never yours).
 2. **Workspace tab.** "Welcome back": last session with date, number of apps and monitors, tick boxes, and an
@@ -57,6 +59,20 @@ computer's memory, unsaved documents or running network connections.
 5. **Named workspaces and history** (save now, restore later, choose from the last sessions).
 6. **Recovery modes:** Manual (default), Smart (safe apps automatically, ask for the rest), Automatic.
 7. **Wrap-up:** version 1.6.0, docs, release.
+
+## How step 1 works (built)
+
+- Code: `src/workspace.rs`. Files: `%APPDATA%\rust-monitor\local\workspace\current.json` (this session) and
+  `history\session-<time>.json` (the last 10 finished sessions).
+- Every 30 seconds it looks at your windows, and saves only if the picture changed. It also saves when the PC locks,
+  goes to sleep, or Windows asks programs to close for a shutdown (it never blocks a shutdown).
+- At every start of the monitor, the last picture moves into the history first, so a new (empty) desktop never
+  overwrites it. An empty picture is never saved over a real one.
+- Switch it off with `"workspace_snapshots": false` in settings.json.
+- **Step 2 note:** a session that started with an empty desktop can also end up in the history. The Workspace tab
+  therefore lists the last sessions with their number of apps, and by default shows the richest recent one.
+- Tested: windows we open ourselves, power-cut leftovers, damaged files, lock/sleep/shutdown messages sent to our own
+  hidden window, and a real run on this PC. **Not tried:** a real shutdown or sleep of the PC.
 
 ## Open questions for you
 

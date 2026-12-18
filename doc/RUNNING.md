@@ -42,6 +42,7 @@ What it does for you:
 - **App window** with three tabs: **Machines** (charts, top programs, drives), **Disk** (what fills it: biggest folders
   and files, read only; plus **Free up space** and **Big things**, which delete only after you tick and confirm) and **Startup** (what starts at login; switch your own entries off and on again). In the top programs lists, **Close** asks the program to close (it may offer to save); **Force close** is a second press. Windows programs and Rust Monitor itself are never closed.
 - **Pop-up** when an alert starts (for example "Disk at 91%"). One per problem, not every few seconds.
+- **Workspace memory (v1.6, in progress)**: every 30 seconds, and when the PC locks, sleeps or shuts down, it saves which of your programs are open and where their windows are (file path and window layout only, no titles, no addresses, no arguments). Switch off with `"workspace_snapshots": false` in settings.json.
 - **24 hours of history**, saved to disk every minute and restored after a restart or reboot.
 - **Your own alert limits**: `rust-monitor-server --settings` creates and shows `settings.json`.
   Edit it, then `rust-monitor-server --restart`. A typo in a name is reported as an error.

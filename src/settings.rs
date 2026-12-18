@@ -23,6 +23,8 @@ pub struct Settings {
     pub notifications: bool,
     /// Look on GitHub once in a while for a newer version (nothing about you is sent).
     pub check_updates: bool,
+    /// Remember which of your programs are open and where their windows are (saved on this PC only).
+    pub workspace_snapshots: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             offline_after_secs: 20,
             notifications: true,
             check_updates: true,
+            workspace_snapshots: true,
         }
     }
 }
