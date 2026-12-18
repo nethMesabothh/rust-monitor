@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Box, Copy, Download, File, Folder, Search, Trash2, X, type LucideIcon } from "lucide-react";
+import { Box, Copy, Download, File, Folder, RotateCcw, Search, Trash2, X, type LucideIcon } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
-const ICONS: Record<string, LucideIcon> = { copy: Copy, search: Search, trash: Trash2, folder: Folder, file: File, download: Download, box: Box, x: X };
+const ICONS: Record<string, LucideIcon> = { restore: RotateCcw, copy: Copy, search: Search, trash: Trash2, folder: Folder, file: File, download: Download, box: Box, x: X };
 
 /** Small line icon (from the lucide set). Decorative: the button or heading beside it carries the words. */
 export function Icon({ name }: { name: string }) {

@@ -51,9 +51,9 @@ computer's memory, unsaved documents or running network connections.
 1. **Snapshot engine (no screen yet). BUILT.** Finds your open windows, the program behind each, and the window layout.
    Saves it safely every 30 seconds and on lock / sleep / shutdown. Keeps the last good one and the last 10 sessions.
    Tests use programs we start ourselves (never yours).
-2. **Workspace tab.** "Welcome back": last session with date, number of apps and monitors, tick boxes, and an
+2. **Workspace tab. BUILT.** "Welcome back": last session with date, number of apps and monitors, tick boxes, and an
    "already open" marker. Read only.
-3. **Restore.** Starts the ticked apps and puts windows back. Handles a missing program, a missing monitor
+3. **Restore. BUILT.** Starts the ticked apps and puts windows back. Handles a missing program, a missing monitor
    (the window goes to the main screen) and "already running". Tested with a harmless program we start ourselves.
 4. **Explorer folders and VS Code projects.**
 5. **Named workspaces and history** (save now, restore later, choose from the last sessions).
@@ -73,6 +73,24 @@ computer's memory, unsaved documents or running network connections.
   therefore lists the last sessions with their number of apps, and by default shows the richest recent one.
 - Tested: windows we open ourselves, power-cut leftovers, damaged files, lock/sleep/shutdown messages sent to our own
   hidden window, and a real run on this PC. **Not tried:** a real shutdown or sleep of the PC.
+
+## How steps 2 and 3 work (built)
+
+- **Workspace tab:** lists the last sessions (fullest first), counts, tick boxes (programs already open are not ticked),
+  select all and search.
+- **Restore:** you tick, press Restore, confirm. The page sends the session id and the numbers of the ticked lines.
+  The monitor reads the paths from its own saved file, never from the page.
+- Starts a program only if the file exists, is an `.exe`, is not a Windows or Rust Monitor program and not in a temp or
+  Downloads folder. No arguments. Already-running programs are skipped.
+- Then it waits (up to 25 s, and 3 s after the first window shows up) for the windows and puts each one back:
+  position, size, maximized or minimized. A missing screen: the window goes to the first screen, cut down to fit.
+  Windows may refuse to move a program that runs as administrator: that is counted as "not placed".
+- The report lists every program: opened (with windows placed), already open, file not found, not allowed, could not start.
+- Tested with a pretend PC (every rule), a real window we place ourselves, and a real run with a tiny test program:
+  it started, its window landed at the saved place and size, a Windows program was refused, a missing file was reported.
+- **Not tried:** a real reboot, a second screen going missing, and programs that open their window slowly or through a
+  launcher (some start another program and exit, so their windows may not be found; they are then reported as
+  "opened" with 0 windows placed).
 
 ## Open questions for you
 

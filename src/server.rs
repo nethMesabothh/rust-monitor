@@ -70,6 +70,8 @@ struct Inner {
     scanner: Scanner,
     cleaner: crate::cleanup::CleanScanner,
     finder: crate::finder::Finder,
+    restorer: crate::restore::Restorer,
+    restore_env: Mutex<crate::restore::EnvFactory>,
     /// Where the workspace snapshots are (personal mode, when switched on).
     workspace_dir: Mutex<Option<std::path::PathBuf>>,
     updater: crate::update::Updater,
@@ -159,6 +161,8 @@ impl AppState {
                 scanner: Scanner::default(),
                 cleaner: crate::cleanup::CleanScanner::default(),
                 finder: crate::finder::Finder::default(),
+                restorer: crate::restore::Restorer::default(),
+                restore_env: Mutex::new(crate::restore::real_factory()),
                 workspace_dir: Mutex::new(None),
                 updater: crate::update::Updater::default(),
             }),
@@ -293,6 +297,20 @@ impl AppState {
     pub fn latest_numbers(&self, agent_id: &str) -> Option<(f32, f64)> {
         let hosts = self.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
         hosts.get(agent_id).map(|e| (e.report.metrics.cpu_percent, e.report.metrics.mem_percent()))
+    }
+
+    pub fn restorer(&self) -> &crate::restore::Restorer {
+        &self.inner.restorer
+    }
+
+    /// Tests: restore with a pretend PC instead of starting real programs.
+    pub fn use_restore_env(&self, factory: crate::restore::EnvFactory) {
+        *self.inner.restore_env.lock().unwrap_or_else(|e| e.into_inner()) = factory;
+    }
+
+    pub fn restore_env(&self) -> (Box<dyn crate::restore::Env + Send>, crate::restore::Guard) {
+        let factory = self.inner.restore_env.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        factory()
     }
 
     pub fn set_workspace_dir(&self, dir: std::path::PathBuf) {
@@ -972,6 +990,120 @@ mod tests {
         assert_eq!(info["workspace"], true);
         // only a read: it cannot be asked to do anything
         assert_eq!(client.post(&url).bearer_auth(VIEWER).send().await.unwrap().status(), 405);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restoring_needs_confirmation_takes_numbers_not_paths_and_starts_only_what_was_ticked() {
+        use crate::restore::{Env, FoundWindow, Guard};
+        use crate::workspace::{FORMAT_VERSION, Rect, SavedApp, SavedWindow, Snapshot, Store, WinState};
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        /// A pretend PC: starting a program only writes its name down.
+        struct Pretend(Arc<Mutex<Vec<String>>>);
+        impl Env for Pretend {
+            fn running_exes(&mut self) -> HashSet<String> {
+                HashSet::new()
+            }
+            fn launch(&mut self, exe: &std::path::Path) -> std::io::Result<()> {
+                self.0.lock().unwrap().push(exe.file_name().unwrap().to_string_lossy().to_string());
+                Ok(())
+            }
+            fn windows(&mut self) -> Vec<FoundWindow> {
+                Vec::new()
+            }
+            fn monitors(&mut self) -> Vec<Rect> {
+                Vec::new()
+            }
+            fn place(&mut self, _: isize, _: Rect, _: WinState) -> bool {
+                true
+            }
+            fn elapsed(&mut self) -> Duration {
+                Duration::from_secs(60) // no waiting for windows that will never come
+            }
+            fn pause(&mut self, _: Duration) {}
+        }
+
+        let dir = std::env::temp_dir().join(format!("rm-api-restore-{}", random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mk = |name: &str| {
+            let exe = dir.join(format!("{name}.exe"));
+            std::fs::write(&exe, b"x").unwrap();
+            SavedApp {
+                name: name.into(),
+                exe: exe.to_string_lossy().to_string(),
+                windows: vec![SavedWindow { monitor: 0, rect: Rect { x: 1, y: 2, width: 300, height: 200 }, state: WinState::Normal }],
+            }
+        };
+        let store = Store::new(&dir.join("ws"), 10);
+        store
+            .save_current(&Snapshot {
+                version: FORMAT_VERSION,
+                created_unix: 1_700_000_000,
+                reason: "timer".into(),
+                monitors: vec![Rect { x: 0, y: 0, width: 1920, height: 1080 }],
+                apps: vec![mk("alpha"), mk("beta"), mk("gamma")],
+            })
+            .unwrap();
+        store.archive_current().unwrap();
+        let session_id = store.sessions_with_ids()[0].0.clone();
+
+        let client = reqwest::Client::new();
+        let base = start().await;
+        let url = format!("{base}/api/v1/local/workspace/restore");
+        let body = serde_json::json!({"session_id": session_id, "apps": [0], "confirm": true});
+        let r = client.post(&url).bearer_auth(VIEWER).json(&body).send().await.unwrap();
+        assert_eq!(r.status(), 404, "not in personal mode");
+
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        state.set_workspace_dir(dir.join("ws"));
+        let log = started.clone();
+        state.use_restore_env(Arc::new(move || {
+            (
+                Box::new(Pretend(log.clone())) as Box<dyn Env + Send>,
+                Guard { windows_dir: None, own_pid: 0, untrusted_dirs: vec![] },
+            )
+        }));
+        let base = start_with(state).await;
+        let url = format!("{base}/api/v1/local/workspace/restore");
+        let post = |b: serde_json::Value| client.post(&url).bearer_auth(VIEWER).json(&b).send();
+        assert_eq!(client.post(&url).json(&body).send().await.unwrap().status(), 401);
+
+        // refused: no confirmation, unknown session, unknown number, nothing chosen, a path instead of a number, an extra field
+        for (bad, status) in [
+            (serde_json::json!({"session_id": session_id, "apps": [0], "confirm": false}), 400),
+            (serde_json::json!({"session_id": "session-1", "apps": [0], "confirm": true}), 404),
+            (serde_json::json!({"session_id": "../../etc", "apps": [0], "confirm": true}), 404),
+            (serde_json::json!({"session_id": session_id, "apps": [7], "confirm": true}), 400),
+            (serde_json::json!({"session_id": session_id, "apps": [], "confirm": true}), 400),
+            (serde_json::json!({"session_id": session_id, "apps": ["C:\\Windows\\notepad.exe"], "confirm": true}), 422),
+            (serde_json::json!({"session_id": session_id, "apps": [0], "confirm": true, "exe": "C:\\x.exe"}), 422),
+        ] {
+            let r = post(bad.clone()).await.unwrap();
+            assert_eq!(r.status(), status, "{bad}");
+        }
+        assert!(started.lock().unwrap().is_empty(), "refused calls start nothing");
+
+        // ticked: the first and the third
+        let r = post(serde_json::json!({"session_id": session_id, "apps": [2, 0, 0], "confirm": true})).await.unwrap();
+        assert_eq!(r.status(), 202);
+        let mut status = serde_json::Value::Null;
+        for _ in 0..200 {
+            let s: serde_json::Value = client.get(&url).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+            if s["running"] == false && !s["report"].is_null() {
+                status = s;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(*started.lock().unwrap(), vec!["alpha.exe".to_string(), "gamma.exe".to_string()], "only the ticked ones, in saved order, once");
+        let results = status["report"]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["outcome"], "started");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -93,6 +93,8 @@ fn unix_now() -> u64 {
 /// A window as Windows reports it (before we decide whether to keep it).
 #[derive(Debug, Clone)]
 pub struct RawWindow {
+    /// The window handle (0 where there are no windows).
+    pub hwnd: isize,
     pub pid: u32,
     pub rect: Rect,
     pub state: WinState,
@@ -201,6 +203,31 @@ pub fn enumerate_windows() -> (Vec<RawWindow>, Vec<Rect>) {
     win::enumerate()
 }
 
+/// Every real window now, with the path of the program that owns it (lower case).
+pub fn found_windows() -> Vec<crate::restore::FoundWindow> {
+    let (raw, _) = enumerate_windows();
+    let Some((procs, _)) = process_table() else { return Vec::new() };
+    raw.into_iter()
+        .filter_map(|w| {
+            let exe = procs.get(&w.pid)?.exe.as_ref()?.to_string_lossy().to_ascii_lowercase();
+            Some(crate::restore::FoundWindow { hwnd: w.hwnd, exe })
+        })
+        .collect()
+}
+
+/// Puts a window at a place, size and state. False when Windows refuses (for example a program run as administrator).
+pub fn place_window(hwnd: isize, rect: Rect, state: WinState) -> bool {
+    #[cfg(windows)]
+    {
+        win::place(hwnd, rect, state)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, rect, state);
+        false
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::{RawWindow, Rect, WinState};
@@ -212,8 +239,8 @@ mod win {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowTextLengthW,
-        GetWindowThreadProcessId, IsWindowVisible, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, WINDOWPLACEMENT, WS_EX_APPWINDOW,
-        WS_EX_TOOLWINDOW,
+        GetWindowThreadProcessId, IsWindowVisible, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL,
+        SetWindowPlacement, WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
 
     fn rect(r: &RECT) -> Rect {
@@ -293,7 +320,23 @@ mod win {
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
             let monitor_rect = monitor_rect(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)).filter(|r| monitors.contains(r));
-            Some(RawWindow { pid, rect: normal, state, monitor_rect })
+            Some(RawWindow { hwnd: hwnd as isize, pid, rect: normal, state, monitor_rect })
+        }
+    }
+
+    pub fn place(hwnd: isize, to: Rect, state: WinState) -> bool {
+        // SAFETY: plain data we fill in; a stale handle just makes the call fail.
+        unsafe {
+            let mut place: WINDOWPLACEMENT = std::mem::zeroed();
+            place.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            place.flags = WPF_ASYNCWINDOWPLACEMENT; // never hang on a program that does not answer
+            place.showCmd = match state {
+                WinState::Normal => SW_SHOWNORMAL,
+                WinState::Maximized => SW_SHOWMAXIMIZED,
+                WinState::Minimized => SW_SHOWMINNOACTIVE,
+            } as u32;
+            place.rcNormalPosition = RECT { left: to.x, top: to.y, right: to.x + to.width, bottom: to.y + to.height };
+            SetWindowPlacement(hwnd as HWND, &place) != 0
         }
     }
 
@@ -794,7 +837,7 @@ mod tests {
     }
 
     fn win(pid: u32, x: i32, state: WinState, monitor: Option<Rect>) -> RawWindow {
-        RawWindow { pid, rect: r(x, 20, 500, 400), state, monitor_rect: monitor }
+        RawWindow { hwnd: 0, pid, rect: r(x, 20, 500, 400), state, monitor_rect: monitor }
     }
 
     // ---- building
@@ -1043,6 +1086,32 @@ mod tests {
             let (procs, own) = process_table().unwrap();
             let s = build_snapshot(&raw, &procs, &monitors, own, windows_dir().as_deref(), "t", 1);
             assert!(s.apps.iter().all(|a| !a.exe.to_ascii_lowercase().contains("rust_monitor")));
+        }
+
+        #[test]
+        fn a_window_can_be_put_back_where_it_was_and_the_screen_list_matches_reality() {
+            let (class, title) = (wide("STATIC"), wide("rm-workspace-place-test"));
+            // SAFETY: creates, moves and destroys a plain window on this thread.
+            unsafe {
+                let hwnd = CreateWindowExW(
+                    0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, -30000, -30000, 200, 150,
+                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+                );
+                assert!(!hwnd.is_null());
+                assert!(place_window(hwnd as isize, Rect { x: -29000, y: -28000, width: 410, height: 330 }, WinState::Normal));
+                let (raw, _) = enumerate_windows();
+                let mine = raw.iter().find(|w| w.hwnd == hwnd as isize).expect("our window is listed");
+                // Windows never leaves a window off every screen, so the position is pulled onto a screen; the size stays
+                assert_eq!((mine.rect.width, mine.rect.height, mine.state), (410, 330, WinState::Normal));
+                // maximized: the normal place is remembered for later
+                assert!(place_window(hwnd as isize, Rect { x: -29000, y: -28000, width: 410, height: 330 }, WinState::Maximized));
+                let (raw, _) = enumerate_windows();
+                let mine = raw.iter().find(|w| w.hwnd == hwnd as isize).unwrap();
+                assert_eq!(mine.state, WinState::Maximized);
+                assert_eq!(mine.rect.width, 410);
+                DestroyWindow(hwnd);
+                assert!(!place_window(hwnd as isize, Rect { x: 0, y: 0, width: 10, height: 10 }, WinState::Normal), "a closed window cannot be placed");
+            }
         }
 
         #[test]

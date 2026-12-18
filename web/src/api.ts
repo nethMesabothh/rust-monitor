@@ -102,6 +102,21 @@ export interface LocalInfo {
   workspace?: boolean;
 }
 
+export interface RestoreStatus {
+  running: boolean;
+  report: {
+    finished_unix: number;
+    seconds: number;
+    results: {
+      name: string;
+      outcome: "started" | "already_open" | "missing" | "refused" | "failed";
+      reason: string | null;
+      windows_wanted: number;
+      windows_placed: number;
+    }[];
+  } | null;
+}
+
 export interface WorkspaceView {
   default_id: string | null;
   sessions: {

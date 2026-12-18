@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { AuthError, getJson, type WorkspaceView } from "./api";
+import { AuthError, getJson, postJson, type RestoreStatus, type WorkspaceView } from "./api";
+import { Button } from "@/components/ui/button";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Info } from "./Icon";
+import { Icon, Info } from "./Icon";
 import { ListBox } from "./PickList";
 
 interface Props {
@@ -16,15 +21,27 @@ export function when(unix: number): string {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
+const POLL_MS = 1000;
+
+const OUTCOME: Record<string, string> = {
+  started: "opened",
+  already_open: "already open",
+  missing: "file not found",
+  refused: "not allowed",
+  failed: "could not start",
+};
+
 /**
- * The programs that were open in earlier sessions. This page only shows them. Ticking is the choice that the
- * Restore button will use in the next step.
+ * The programs that were open in earlier sessions. You tick what you want back and press Restore: the monitor starts
+ * those programs and puts their windows where they were. Programs that are already open are skipped.
  */
 export function Workspace({ token, onAuthError }: Props) {
   const [view, setView] = useState<WorkspaceView | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [asking, setAsking] = useState(false);
+  const [restore, setRestore] = useState<RestoreStatus | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -42,6 +59,25 @@ export function Workspace({ token, onAuthError }: Props) {
     void load();
   }, [load]);
 
+  const loadRestore = useCallback(async () => {
+    try {
+      setRestore(await getJson<RestoreStatus>("/api/v1/local/workspace/restore", token));
+    } catch (e) {
+      if (e instanceof AuthError) onAuthError();
+    }
+  }, [token, onAuthError]);
+
+  useEffect(() => {
+    void loadRestore();
+  }, [loadRestore]);
+
+  const running = restore?.running ?? false;
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => void loadRestore(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [running, loadRestore]);
+
   const session = view?.sessions.find((s) => s.id === sessionId) ?? null;
 
   // A session was chosen: tick the programs that are not open yet.
@@ -52,6 +88,20 @@ export function Workspace({ token, onAuthError }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.id]);
 
+  const start = async () => {
+    if (!session) return;
+    setAsking(false);
+    setProblem(null);
+    try {
+      setRestore(await postJson<RestoreStatus>("/api/v1/local/workspace/restore", token, { session_id: session.id, apps: [...picked], confirm: true }));
+    } catch (e) {
+      if (e instanceof AuthError) onAuthError();
+      else setProblem(`Could not restore: ${(e as Error).message}`);
+      void loadRestore();
+    }
+  };
+
+  const chosen = session ? session.apps.filter((_, i) => picked.has(i)) : [];
   const toggle = (i: number) =>
     setPicked((old) => {
       const next = new Set(old);
@@ -77,6 +127,21 @@ export function Workspace({ token, onAuthError }: Props) {
           Nothing saved yet. The monitor saves your open programs when you restart, or when you quit it. It takes a few
           minutes of use first.
         </p>
+      )}
+
+      {running && <p className="quietline" role="status">Opening programs and placing their windows...</p>}
+      {restore?.report && !running && (
+        <div className="report" role="status" aria-label="Last restore">
+          <ul>
+            {restore.report.results.map((r, i) => (
+              <li key={`${r.name}-${i}`}>
+                <b>{r.name}</b>: {OUTCOME[r.outcome] ?? r.outcome}
+                {r.outcome === "started" && ` · ${r.windows_placed} of ${r.windows_wanted} windows placed`}
+                {r.reason && ` (${r.reason})`}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {view && session && (
@@ -129,7 +194,26 @@ export function Workspace({ token, onAuthError }: Props) {
               </table>
             )}
           </ListBox>
-          <p className="quietline">Restoring comes in the next step. For now this shows what was saved.</p>
+          <div className="actions">
+            <Button type="button" variant="outline" size="sm" disabled={running || chosen.length === 0} onClick={() => setAsking(true)}
+              aria-label={`Restore ${chosen.length} programs`}>
+              <Icon name="restore" />Restore {chosen.length}
+            </Button>
+          </div>
+          <AlertDialog open={asking} onOpenChange={setAsking}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Open these programs?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {`${chosen.map((a) => a.name).join(", ")}. They open with their windows where they were. Programs that are already open are skipped.`}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={() => void start()} aria-label="Yes, open them">Yes</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </>
       )}
     </section>

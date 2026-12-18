@@ -20,6 +20,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/local/disk/scan", post(disk_scan))
         .route("/api/v1/local/process/close", post(process_close))
         .route("/api/v1/local/workspace", get(workspace_status))
+        .route("/api/v1/local/workspace/restore", get(restore_status).post(restore_start))
         .route("/api/v1/local/finder", get(finder_status))
         .route("/api/v1/local/finder/scan", post(finder_scan))
         .route("/api/v1/local/finder/delete", post(finder_delete))
@@ -283,4 +284,58 @@ async fn workspace_status(State(state): State<AppState>) -> Result<Json<crate::w
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not read the saved sessions"))?;
     Ok(Json(view))
+}
+
+/// What the last restore did (or that one is running).
+async fn restore_status(State(state): State<AppState>) -> Result<Json<crate::restore::Status>, ApiError> {
+    require_local(&state)?;
+    Ok(Json(state.restorer().status()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreRequest {
+    /// A saved session (its id from the list).
+    session_id: String,
+    /// The numbers of the ticked programs in that session. Never paths.
+    apps: Vec<u32>,
+    /// Must be true: the page sets it only after you confirmed.
+    confirm: bool,
+}
+
+/// Starts the ticked programs of a saved session and puts their windows back. Returns at once (202).
+async fn restore_start(
+    State(state): State<AppState>,
+    Json(request): Json<RestoreRequest>,
+) -> Result<(StatusCode, Json<crate::restore::Status>), ApiError> {
+    use crate::workspace::{KEEP_SESSIONS, Store};
+    require_local(&state)?;
+    if !request.confirm {
+        return Err(error(StatusCode::BAD_REQUEST, "restoring needs your confirmation"));
+    }
+    let Some(dir) = state.workspace_dir() else { return Err(error(StatusCode::NOT_FOUND, "workspace memory is off")) };
+    let session_id = request.session_id.clone();
+    let session = tokio::task::spawn_blocking(move || {
+        Store::new(&dir, KEEP_SESSIONS).sessions_with_ids().into_iter().find(|(id, _)| *id == session_id).map(|(_, s)| s)
+    })
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not read the saved sessions"))?;
+    let Some(session) = session else { return Err(error(StatusCode::NOT_FOUND, "unknown session")) };
+
+    let mut numbers = request.apps;
+    numbers.sort_unstable();
+    numbers.dedup();
+    if numbers.is_empty() {
+        return Err(error(StatusCode::BAD_REQUEST, "nothing was chosen"));
+    }
+    if numbers.iter().any(|n| *n as usize >= session.apps.len()) {
+        return Err(error(StatusCode::BAD_REQUEST, "unknown program"));
+    }
+    let chosen: Vec<_> = numbers.iter().map(|n| session.apps[*n as usize].clone()).collect();
+    let (env, guard) = state.restore_env();
+    match state.restorer().start(chosen, session.monitors, env, guard) {
+        Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.restorer().status()))),
+        Err(crate::restore::StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a restore is already running")),
+        Err(crate::restore::StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start")),
+    }
 }

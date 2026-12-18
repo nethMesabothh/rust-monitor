@@ -11,6 +11,7 @@ pub mod closer;
 pub mod config;
 pub mod diskscan;
 pub mod finder;
+pub mod restore;
 pub mod workspace;
 pub mod headless;
 pub mod history;
