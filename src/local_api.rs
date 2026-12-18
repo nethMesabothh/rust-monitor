@@ -215,13 +215,25 @@ async fn finder_status(State(state): State<AppState>) -> Result<Json<crate::find
 }
 
 /// Starts the read-only search in the background and returns at once (202).
-async fn finder_scan(State(state): State<AppState>) -> Result<(StatusCode, Json<crate::finder::Status>), ApiError> {
+async fn finder_scan(
+    State(state): State<AppState>,
+    body: Option<Json<FinderScan>>,
+) -> Result<(StatusCode, Json<crate::finder::Status>), ApiError> {
     require_local(&state)?;
-    match state.finder().start() {
+    let duplicates = body.is_some_and(|b| b.0.duplicates);
+    match state.finder().start(duplicates) {
         Ok(()) => Ok((StatusCode::ACCEPTED, Json(state.finder().status()))),
         Err(crate::finder::StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a search or delete is already running")),
         Err(crate::finder::StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start")),
     }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct FinderScan {
+    /// Also compare your files to find copies (slower).
+    #[serde(default)]
+    duplicates: bool,
 }
 
 #[derive(Deserialize)]

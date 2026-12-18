@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
+import { isOn } from "./helpers";
 
 const host = {
   agent_id: "local", hostname: "PC", os: "Windows 11", cpu_percent: 1, mem_percent: 1, disk_percent: 1,
@@ -69,7 +70,7 @@ describe("Disk page: free up space (scan)", () => {
     fakeServer([idle]);
     await openCleanTab();
     await waitFor(() => expect(screen.getByText(/Nothing measured yet/)).toBeTruthy());
-    for (const b of screen.getAllByRole("button", { name: "More info" })) fireEvent.click(b);
+    fireEvent.click(screen.getAllByRole("button", { name: "More info" })[0]);
     expect(screen.getByText(/The scan only measures/)).toBeTruthy();
     expect(screen.getByText(/does not make your PC faster/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Delete/ })).toBeNull(); // nothing to delete before a scan
@@ -84,8 +85,8 @@ describe("Disk page: free up space (scan)", () => {
     await waitFor(() => expect(screen.getByText("Temp files")).toBeTruthy(), { timeout: 5000 });
     expect(posts).toBe(1);
     expect(screen.getByText("4.0 GB")).toBeTruthy();
-    for (const b of screen.getAllByRole("button", { name: "More info" })) fireEvent.click(b);
-    expect(screen.getByText("about Developer download caches")).toBeTruthy();
+    fireEvent.click(screen.getByText("Developer download caches").parentElement!.querySelector("button.infobtn")!);
+    expect(await screen.findByText("about Developer download caches")).toBeTruthy();
     expect(screen.getByText("not found")).toBeTruthy(); // the Recycle Bin line on a PC without one
     expect(screen.getByText(/5\.0 GB could be deleted in total/)).toBeTruthy();
   });
@@ -115,9 +116,9 @@ describe("Disk page: free up space (delete)", () => {
   it("ticks the safe lines by default, leaves browser and developer caches unticked, and shows the total", async () => {
     fakeServer([scanned]);
     await openCleanTab();
-    await waitFor(() => expect((screen.getByLabelText("Delete Temp files") as HTMLInputElement).checked).toBe(true));
-    expect((screen.getByLabelText("Delete Developer download caches") as HTMLInputElement).checked).toBe(false);
-    expect((screen.getByLabelText("Delete Recycle Bin") as HTMLInputElement).disabled).toBe(true); // nothing there
+    await waitFor(() => expect(isOn(screen.getByLabelText("Delete Temp files"))).toBe(true));
+    expect(isOn(screen.getByLabelText("Delete Developer download caches"))).toBe(false);
+    expect((screen.getByLabelText("Delete Recycle Bin") as HTMLButtonElement).disabled).toBe(true); // nothing there
     expect(screen.getByRole("button", { name: "Delete selected files (4.0 GB)" })).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Delete Developer download caches"));
     expect(screen.getByRole("button", { name: "Delete selected files (5.0 GB)" })).toBeTruthy();
@@ -126,7 +127,7 @@ describe("Disk page: free up space (delete)", () => {
   it("asks first: nothing is sent until you confirm, and Cancel sends nothing", async () => {
     fakeServer([scanned]);
     await openCleanTab();
-    await waitFor(() => expect((screen.getByLabelText("Delete Temp files") as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect(isOn(screen.getByLabelText("Delete Temp files"))).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: /^Delete selected files/ }));
     expect(screen.getByText(/Delete 4\.0 GB from: Temp files\? This cannot be undone\./)).toBeTruthy();
     expect(deletes).toEqual([]);
@@ -139,7 +140,7 @@ describe("Disk page: free up space (delete)", () => {
     fakeServer([scanned, { running: true, deleting: true, items_seen: 900, result: null, report: null },
       { running: false, items_seen: 0, result: result({ finished_unix: 1_700_000_200, total_bytes: 1024 ** 3, categories: [cat("temp", "Temp files", 0), cat("dev", "Developer download caches", 1024 ** 3, { default_on: false })] }), report: deleteReport() }]);
     await openCleanTab();
-    await waitFor(() => expect((screen.getByLabelText("Delete Temp files") as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect(isOn(screen.getByLabelText("Delete Temp files"))).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: /^Delete selected files/ }));
     fireEvent.click(screen.getByRole("button", { name: "Yes, delete these files" }));
     await waitFor(() => expect(deletes).toEqual([{ ids: ["temp"], confirm: true }]));
@@ -147,13 +148,13 @@ describe("Disk page: free up space (delete)", () => {
     expect(screen.getByText(/7 file\(s\) were skipped because they are in use or protected/)).toBeTruthy();
     expect(screen.getByText(/1\.0 GB could be deleted in total/)).toBeTruthy(); // measured again
     // nothing left to delete in temp: the line is not ticked or tickable any more
-    expect((screen.getByLabelText("Delete Temp files") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Delete Temp files") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows a refused delete and never claims it worked", async () => {
     fakeServer([scanned], undefined, () => Response.json({ error: "a scan or delete is already running" }, { status: 409 }));
     await openCleanTab();
-    await waitFor(() => expect((screen.getByLabelText("Delete Temp files") as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect(isOn(screen.getByLabelText("Delete Temp files"))).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: /^Delete selected files/ }));
     fireEvent.click(screen.getByRole("button", { name: "Yes, delete these files" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/Could not delete: a scan or delete is already running/));
@@ -163,7 +164,7 @@ describe("Disk page: free up space (delete)", () => {
   it("offers nothing to delete when nothing is ticked", async () => {
     fakeServer([scanned]);
     await openCleanTab();
-    await waitFor(() => expect((screen.getByLabelText("Delete Temp files") as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect(isOn(screen.getByLabelText("Delete Temp files"))).toBe(true));
     fireEvent.click(screen.getByLabelText("Delete Temp files"));
     expect((screen.getByRole("button", { name: /^Delete selected files/ }) as HTMLButtonElement).disabled).toBe(true);
   });

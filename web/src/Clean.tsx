@@ -3,6 +3,12 @@ import { AuthError, getJson, postJson, type CleanCategory, type CleanStatus } fr
 import { bytes } from "./format";
 import { took } from "./Disk";
 import { Icon, Info } from "./Icon";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 interface Props {
   token: string;
@@ -99,9 +105,9 @@ export function Clean({ token, onAuthError }: Props) {
         </Info>
       </div>
       <div className="actions">
-        <button type="button" className="iconbtn" disabled={running} onClick={() => void start()} aria-label="Scan for files I can delete">
+        <Button type="button" variant="outline" size="sm" disabled={running} onClick={() => void start()} aria-label="Scan for files I can delete">
           <Icon name="search" />Scan
-        </button>
+        </Button>
       </div>
       {problem && <p role="alert" className="error">{problem}</p>}
       {running && (
@@ -134,7 +140,7 @@ export function Clean({ token, onAuthError }: Props) {
           {result.stopped_early && (
             <p role="alert" className="error">Stopped early (time limit). These numbers show only part of it.</p>
           )}
-          <table className="plain cleanlist">
+          <table className="plain picklist cleanlist">
             <thead>
               <tr><th></th><th>What</th><th>Size</th><th>Files</th></tr>
             </thead>
@@ -142,8 +148,7 @@ export function Clean({ token, onAuthError }: Props) {
               {result.categories.map((c) => (
                 <tr key={c.id}>
                   <td>
-                    <input type="checkbox" aria-label={`Delete ${c.title}`} checked={picked.has(c.id)}
-                      disabled={running || !c.found || c.bytes === 0} onChange={() => toggle(c.id)} />
+                    <Checkbox aria-label={`Delete ${c.title}`} checked={picked.has(c.id)} disabled={running || !c.found || c.bytes === 0} onCheckedChange={() => toggle(c.id)} />
                   </td>
                   <td>
                     {c.title}<Info>{c.note}</Info>
@@ -155,24 +160,26 @@ export function Clean({ token, onAuthError }: Props) {
             </tbody>
           </table>
 
-          {!asking ? (
-            <div className="actions">
-              <button type="button" className="iconbtn" disabled={running || chosen.length === 0} onClick={() => setAsking(true)}
-                aria-label={`Delete selected files (${bytes(chosenBytes)})`}>
-                <Icon name="trash" />Delete {bytes(chosenBytes)}
-              </button>
-            </div>
-          ) : (
-            <div className="confirm" role="group" aria-label="Confirm delete">
-              <p>
-                Delete {bytes(chosenBytes)} from: {chosen.map((c) => c.title).join(", ")}? This cannot be undone.
-              </p>
-              <div className="actions">
-                <button type="button" onClick={() => void remove()} aria-label="Yes, delete these files">Yes</button>
-                <button type="button" className="quiet" onClick={() => setAsking(false)}>Cancel</button>
-              </div>
-            </div>
-          )}
+          <div className="actions">
+            <Button type="button" variant="outline" size="sm" disabled={running || chosen.length === 0} onClick={() => setAsking(true)}
+              aria-label={`Delete selected files (${bytes(chosenBytes)})`}>
+              <Icon name="trash" />Delete {bytes(chosenBytes)}
+            </Button>
+          </div>
+          <AlertDialog open={asking} onOpenChange={setAsking}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete these files?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {`Delete ${bytes(chosenBytes)} from: ${chosen.map((c) => c.title).join(", ")}? This cannot be undone.`}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={() => void remove()} aria-label="Yes, delete these files">Yes</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </>
       )}
       {!result && !running && <p className="quietline">Nothing measured yet.</p>}

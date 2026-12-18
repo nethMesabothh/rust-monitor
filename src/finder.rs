@@ -8,7 +8,9 @@
 //! `node_modules`/`target`, still next to its `package.json`/`Cargo.toml`, still inside your user folder.
 
 use std::{
+    collections::{HashMap, HashSet},
     fs,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -18,6 +20,7 @@ use std::{
 };
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::{
     cleanup::{Dirs, delete_folder},
@@ -26,6 +29,13 @@ use crate::{
 
 pub const SCAN_LIMIT: Duration = Duration::from_secs(90);
 pub const DELETE_LIMIT: Duration = Duration::from_secs(600);
+/// Reading files to compare them takes longer than looking at names.
+pub const DUP_LIMIT: Duration = Duration::from_secs(300);
+/// Duplicates are looked for only here (your own files), from this size up.
+const DUP_FOLDERS: [&str; 6] = ["Downloads", "Documents", "Desktop", "Pictures", "Videos", "Music"];
+const DUP_MIN_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_GROUPS: usize = 50;
+const SAMPLE: usize = 64 * 1024;
 /// Smaller folders are not worth a line.
 const MIN_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ITEMS: usize = 100;
@@ -109,6 +119,25 @@ pub struct FileItem {
     pub unused_days: u64,
 }
 
+/// One copy of a duplicated file.
+#[derive(Debug, Clone, Serialize)]
+pub struct DupFile {
+    pub id: u32,
+    pub name: String,
+    pub path: String,
+    pub unused_days: u64,
+}
+
+/// Files with exactly the same content. The first copy listed is the oldest: it is the one to keep.
+#[derive(Debug, Clone, Serialize)]
+pub struct DupGroup {
+    /// Size of each copy.
+    pub bytes: u64,
+    #[serde(skip)]
+    pub hash: String,
+    pub files: Vec<DupFile>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DockerRow {
     #[serde(rename = "type")]
@@ -142,6 +171,9 @@ pub struct FinderResult {
     pub stopped_early: bool,
     pub dev: Vec<DevItem>,
     pub files: Vec<FileItem>,
+    /// Only filled when the search was asked to look for duplicates.
+    pub duplicates: Vec<DupGroup>,
+    pub duplicates_scanned: bool,
     pub docker: Docker,
 }
 
@@ -324,6 +356,133 @@ fn walk(home: &Path, started: Instant, limit: Duration, progress: &AtomicU64) ->
     (found, files, early)
 }
 
+/// SHA-256 of a file, or of a sample of it (start, middle, end) when `sample` is set. `None` = unreadable or out of time.
+fn hash_file(path: &Path, sample: bool, started: Instant, limit: Duration) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut hasher = Sha256::new();
+    hasher.update(len.to_le_bytes());
+    let mut buf = vec![0u8; SAMPLE];
+    if sample {
+        for at in [0, len / 2, len.saturating_sub(SAMPLE as u64)] {
+            file.seek(SeekFrom::Start(at)).ok()?;
+            let n = file.read(&mut buf).ok()?;
+            hasher.update(&buf[..n]);
+        }
+    } else {
+        loop {
+            let n = file.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            if started.elapsed() >= limit {
+                return None;
+            }
+        }
+    }
+    Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Files with the same content in your own folders. Same size first, then a quick sample, then the whole file.
+fn find_dups(home: &Path, limit: Duration, progress: &AtomicU64, next_id: u32) -> (Vec<DupGroup>, bool) {
+    let started = Instant::now();
+    let now = SystemTime::now();
+    let mut by_size: HashMap<u64, Vec<(PathBuf, u64)>> = HashMap::new();
+    let mut seen_paths = HashSet::new();
+    let mut seen = 0u64;
+    let mut early = false;
+    'walk: for folder in DUP_FOLDERS {
+        let mut stack = vec![(home.join(folder), 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            let Ok(reader) = fs::read_dir(&dir) else { continue };
+            for entry in reader.flatten() {
+                seen += 1;
+                if seen.is_multiple_of(CHECK_EVERY) {
+                    progress.fetch_add(CHECK_EVERY, Ordering::Relaxed);
+                    if started.elapsed() >= limit {
+                        early = true;
+                        break 'walk;
+                    }
+                }
+                let path = entry.path();
+                let Ok(meta) = path.symlink_metadata() else { continue };
+                if skip_entry(&meta) {
+                    continue;
+                }
+                if meta.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((path, depth + 1));
+                    }
+                } else if meta.is_file() && meta.len() >= DUP_MIN_BYTES && seen_paths.insert(path.clone()) {
+                    let days = meta.modified().ok().and_then(|m| now.duration_since(m).ok()).map_or(0, |d| d.as_secs() / DAY.as_secs());
+                    by_size.entry(meta.len()).or_default().push((path, days));
+                }
+            }
+        }
+    }
+    let mut sizes: Vec<(u64, Vec<(PathBuf, u64)>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
+    // biggest possible saving first, so a time limit costs the least
+    sizes.sort_by_key(|(size, v)| std::cmp::Reverse(size * (v.len() as u64 - 1)));
+    let mut groups: Vec<DupGroup> = Vec::new();
+    'sizes: for (bytes, candidates) in sizes {
+        let mut by_sample: HashMap<String, Vec<(PathBuf, u64)>> = HashMap::new();
+        for c in candidates {
+            if started.elapsed() >= limit {
+                early = true;
+                break 'sizes;
+            }
+            progress.fetch_add(1, Ordering::Relaxed);
+            if let Some(h) = hash_file(&c.0, true, started, limit) {
+                by_sample.entry(h).or_default().push(c);
+            }
+        }
+        for same in by_sample.into_values().filter(|v| v.len() > 1) {
+            let mut by_hash: HashMap<String, Vec<(PathBuf, u64)>> = HashMap::new();
+            for c in same {
+                progress.fetch_add(1, Ordering::Relaxed);
+                match hash_file(&c.0, false, started, limit) {
+                    Some(h) => by_hash.entry(h).or_default().push(c),
+                    None if started.elapsed() >= limit => {
+                        early = true;
+                        break 'sizes;
+                    }
+                    None => {}
+                }
+            }
+            for (hash, mut files) in by_hash.into_iter().filter(|(_, v)| v.len() > 1) {
+                files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))); // oldest first
+                groups.push(DupGroup {
+                    bytes,
+                    hash,
+                    files: files
+                        .into_iter()
+                        .map(|(path, unused_days)| DupFile {
+                            id: 0,
+                            name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                            path: path.to_string_lossy().to_string(),
+                            unused_days,
+                        })
+                        .collect(),
+                });
+            }
+        }
+    }
+    groups.sort_by(|a, b| {
+        let waste = |g: &DupGroup| g.bytes * (g.files.len() as u64 - 1);
+        waste(b).cmp(&waste(a)).then_with(|| a.files[0].path.cmp(&b.files[0].path))
+    });
+    groups.truncate(MAX_GROUPS);
+    let mut id = next_id;
+    for g in &mut groups {
+        for f in &mut g.files {
+            f.id = id;
+            id += 1;
+        }
+    }
+    (groups, early)
+}
+
 /// Docker Desktop's disk file(s). It keeps everything in one file, and cleaning inside Docker does not shrink it.
 fn docker_disk_files(local_appdata: &Option<PathBuf>) -> Vec<DockerDisk> {
     let Some(base) = local_appdata else { return vec![] };
@@ -388,12 +547,18 @@ fn docker_usage() -> Vec<DockerRow> {
 }
 
 /// Looks for the dev folders and Docker. Reads only.
-pub fn scan(dirs: &Dirs, limit: Duration, progress: &AtomicU64, ask_docker: bool) -> FinderResult {
+pub fn scan(dirs: &Dirs, limit: Duration, progress: &AtomicU64, ask_docker: bool, dups: Option<Duration>) -> FinderResult {
     let started = Instant::now();
-    let (dev, files, stopped_early) = match &dirs.home {
+    let (dev, files, mut stopped_early) = match &dirs.home {
         Some(home) => walk(home, started, limit, progress),
         None => (vec![], vec![], false),
     };
+    let mut duplicates = Vec::new();
+    if let (Some(home), Some(dup_limit)) = (&dirs.home, dups) {
+        let (groups, early) = find_dups(home, dup_limit, progress, (dev.len() + files.len()) as u32);
+        duplicates = groups;
+        stopped_early |= early;
+    }
     let docker = Docker {
         disk_files: docker_disk_files(&dirs.local_appdata),
         usage: if ask_docker { docker_usage() } else { vec![] },
@@ -405,6 +570,8 @@ pub fn scan(dirs: &Dirs, limit: Duration, progress: &AtomicU64, ask_docker: bool
         stopped_early,
         dev,
         files,
+        duplicates,
+        duplicates_scanned: dups.is_some(),
         docker,
     }
 }
@@ -445,12 +612,18 @@ pub fn recycle(_path: &Path) -> std::io::Result<()> {
 
 /// Is this file still the one that was listed? (a plain file, not a link, same size, inside your folder)
 fn file_still_ok(dirs: &Dirs, f: &FileItem) -> bool {
-    let path = Path::new(&f.path);
     let Some(home) = &dirs.home else { return false };
-    if !path.starts_with(home) || (f.kind == FileKind::Download && !path.starts_with(home.join("Downloads"))) {
+    if f.kind == FileKind::Download && !Path::new(&f.path).starts_with(home.join("Downloads")) {
         return false;
     }
-    path.symlink_metadata().is_ok_and(|m| !skip_entry(&m) && m.is_file() && m.len() == f.bytes)
+    unchanged_file(dirs, &f.path, f.bytes)
+}
+
+/// A plain file (not a link) inside your user folder, still the same size as when it was listed.
+fn unchanged_file(dirs: &Dirs, path: &str, bytes: u64) -> bool {
+    let path = Path::new(path);
+    let Some(home) = &dirs.home else { return false };
+    path.starts_with(home) && path.symlink_metadata().is_ok_and(|m| !skip_entry(&m) && m.is_file() && m.len() == bytes)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -474,7 +647,38 @@ pub fn delete(
     let mut items = Vec::new();
     let mut refused = Vec::new();
     let mut stopped_early = false;
+    let mut survivor_ok: HashMap<usize, bool> = HashMap::new();
     for id in ids {
+        if let Some((gi, group, f)) =
+            result.duplicates.iter().enumerate().find_map(|(gi, g)| g.files.iter().find(|f| f.id == *id).map(|f| (gi, g, f)))
+        {
+            // at least one copy always stays: never all of a group
+            let survivor = group.files.iter().find(|o| !ids.contains(&o.id) && unchanged_file(dirs, &o.path, group.bytes));
+            let ok = *survivor_ok.entry(gi).or_insert_with(|| {
+                survivor.is_some_and(|o| hash_file(Path::new(&o.path), false, started, limit).as_deref() == Some(group.hash.as_str()))
+            });
+            let same = ok
+                && unchanged_file(dirs, &f.path, group.bytes)
+                && hash_file(Path::new(&f.path), false, started, limit).as_deref() == Some(group.hash.as_str());
+            if !same {
+                refused.push(f.path.clone());
+                continue;
+            }
+            let path = PathBuf::from(&f.path);
+            let moved = trash(&path).is_ok() && !path.exists();
+            items.push(FinderDeleted {
+                path: f.path.clone(),
+                freed_bytes: if moved { group.bytes } else { 0 },
+                skipped_files: u64::from(!moved),
+                removed: moved,
+                recycled: moved,
+            });
+            if started.elapsed() >= limit {
+                stopped_early = true;
+                break;
+            }
+            continue;
+        }
         if let Some(f) = result.files.iter().find(|f| f.id == *id) {
             if !file_still_ok(dirs, f) {
                 refused.push(f.path.clone());
@@ -532,7 +736,11 @@ pub fn check_ids(result: Option<&FinderResult>, scan_id: &str, ids: &[u32]) -> R
     if ids.is_empty() {
         return Err(DeleteError::Nothing);
     }
-    if ids.iter().all(|id| result.dev.iter().any(|d| d.id == *id) || result.files.iter().any(|f| f.id == *id)) { Ok(()) } else { Err(DeleteError::UnknownId) }
+    if ids.iter().all(|id| {
+        result.dev.iter().any(|d| d.id == *id)
+            || result.files.iter().any(|f| f.id == *id)
+            || result.duplicates.iter().any(|g| g.files.iter().any(|f| f.id == *id))
+    }) { Ok(()) } else { Err(DeleteError::UnknownId) }
 }
 
 // ------------------------------------------------------------------ one job at a time, in the background
@@ -626,16 +834,17 @@ impl Finder {
         }
     }
 
-    pub fn start(&self) -> Result<(), StartError> {
-        self.start_job(None)
+    /// `duplicates`: also compare your files to find copies (slower).
+    pub fn start(&self, duplicates: bool) -> Result<(), StartError> {
+        self.start_job(None, duplicates)
     }
 
     /// The ids must have been checked with `check_ids` first.
     pub fn start_delete(&self, ids: Vec<u32>) -> Result<(), StartError> {
-        self.start_job(Some(ids))
+        self.start_job(Some(ids), false)
     }
 
-    fn start_job(&self, delete_ids: Option<Vec<u32>>) -> Result<(), StartError> {
+    fn start_job(&self, delete_ids: Option<Vec<u32>>, duplicates: bool) -> Result<(), StartError> {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.running {
             return Err(StartError::AlreadyRunning);
@@ -648,6 +857,8 @@ impl Finder {
         let ask_docker = *self.shared.ask_docker.lock().unwrap_or_else(|e| e.into_inner());
         let trash = *self.shared.trash.lock().unwrap_or_else(|e| e.into_inner());
         let before = state.last.clone();
+        // a delete is followed by the same kind of search as before
+        let duplicates = if delete_ids.is_some() { before.as_ref().is_some_and(|r| r.duplicates_scanned) } else { duplicates };
         let shared = self.shared.clone();
         let spawned = std::thread::Builder::new().name("finder-job".into()).spawn(move || {
             let _done = Done(shared.clone());
@@ -659,7 +870,8 @@ impl Finder {
                 state.deleting = false;
                 shared.progress.store(0, Ordering::Relaxed);
             }
-            let result = scan(&dirs, custom.unwrap_or(SCAN_LIMIT), &shared.progress, ask_docker);
+            let dups = duplicates.then(|| custom.unwrap_or(DUP_LIMIT));
+            let result = scan(&dirs, custom.unwrap_or(SCAN_LIMIT), &shared.progress, ask_docker, dups);
             shared.state.lock().unwrap_or_else(|e| e.into_inner()).last = Some(result);
         });
         if spawned.is_err() {
@@ -706,6 +918,10 @@ mod tests {
         o.open(path).unwrap().set_modified(SystemTime::now() - DAY * days as u32).unwrap();
     }
 
+    fn quick_dups(home: &Path) -> FinderResult {
+        scan(&dirs(home), Duration::from_secs(30), &AtomicU64::new(0), false, Some(Duration::from_secs(30)))
+    }
+
     fn fake_trash(path: &Path) -> std::io::Result<()> {
         fs::remove_file(path)
     }
@@ -715,7 +931,7 @@ mod tests {
     }
 
     fn quick(home: &Path) -> FinderResult {
-        scan(&dirs(home), Duration::from_secs(30), &AtomicU64::new(0), false)
+        scan(&dirs(home), Duration::from_secs(30), &AtomicU64::new(0), false, None)
     }
 
     /// A project with a big node_modules / target next to its project file.
@@ -899,7 +1115,7 @@ mod tests {
         for i in 0..600 {
             file(&home.join(format!("many/f{i}")), 1);
         }
-        let r = scan(&dirs(&home), Duration::ZERO, &AtomicU64::new(0), false);
+        let r = scan(&dirs(&home), Duration::ZERO, &AtomicU64::new(0), false, None);
         assert!(r.stopped_early);
         fs::remove_dir_all(home).unwrap();
     }
@@ -1007,13 +1223,94 @@ mod tests {
     }
 
     #[test]
+    fn identical_files_are_grouped_oldest_first_and_near_copies_are_not() {
+        let home = temp();
+        file(&home.join("Documents/a.bin"), 6 * MB);
+        file(&home.join("Downloads/a copy.bin"), 6 * MB);
+        file(&home.join("Pictures/trips/a.bin"), 6 * MB);
+        // same size, different content (changed in the middle)
+        fs::create_dir_all(home.join("Music")).unwrap();
+        fs::write(home.join("Music/near.bin"), vec![2u8; 6 * MB]).unwrap();
+        let mut data = vec![2u8; 6 * MB];
+        data[3 * MB] = 9;
+        fs::write(home.join("Music/near2.bin"), data).unwrap();
+        // too small, and outside the six folders
+        file(&home.join("Documents/small1"), 4 * MB);
+        file(&home.join("Documents/small2"), 4 * MB);
+        file(&home.join("Other/a.bin"), 6 * MB);
+        age(&home.join("Pictures/trips/a.bin"), 300);
+        let r = quick_dups(&home);
+        assert!(r.duplicates_scanned);
+        assert_eq!(r.duplicates.len(), 1, "{:?}", r.duplicates.iter().map(|g| g.files.len()).collect::<Vec<_>>());
+        let g = &r.duplicates[0];
+        assert_eq!((g.bytes, g.files.len()), ((6 * MB) as u64, 3));
+        assert!(g.files[0].path.contains("trips"), "the oldest copy comes first (the one to keep)");
+        let ids: HashSet<u32> = g.files.iter().map(|f| f.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.iter().all(|i| *i as usize >= r.dev.len() + r.files.len()));
+        assert!(!quick(&home).duplicates_scanned, "a normal search does not read your files");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn at_least_one_copy_always_stays() {
+        let home = temp();
+        for n in ["Documents/a.bin", "Downloads/b.bin", "Desktop/c.bin"] {
+            file(&home.join(n), 6 * MB);
+        }
+        let r = quick_dups(&home);
+        let all: Vec<u32> = r.duplicates[0].files.iter().map(|f| f.id).collect();
+        assert_eq!(check_ids(Some(&r), &r.scan_id, &all), Ok(()));
+        // asking for every copy: every one is refused, nothing is touched
+        let report = delete(&dirs(&home), &r, &all, Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
+        assert_eq!((report.items.len(), report.refused.len()), (0, 3));
+        // two of three: both go, the third stays
+        let report = delete(&dirs(&home), &r, &all[1..], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
+        assert_eq!(report.items.len(), 2);
+        assert_eq!(report.freed_bytes, (12 * MB) as u64);
+        let left = ["Documents/a.bin", "Downloads/b.bin", "Desktop/c.bin"].iter().filter(|n| home.join(n).exists()).count();
+        assert_eq!(left, 1);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_refused_when_the_other_copy_changed_after_the_search() {
+        let home = temp();
+        file(&home.join("Documents/a.bin"), 6 * MB);
+        file(&home.join("Downloads/b.bin"), 6 * MB);
+        let r = quick_dups(&home);
+        let keep = &r.duplicates[0].files[0];
+        let gone = &r.duplicates[0].files[1];
+        // the copy that should stay is edited (same size, different content)
+        let mut data = vec![1u8; 6 * MB];
+        data[10] = 7;
+        fs::write(&keep.path, data).unwrap();
+        let report = delete(&dirs(&home), &r, &[gone.id], Duration::from_secs(30), &AtomicU64::new(0), fake_trash);
+        assert_eq!(report.items.len(), 0);
+        assert_eq!(report.refused.len(), 1);
+        assert!(Path::new(&gone.path).exists() && Path::new(&keep.path).exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_zero_time_limit_stops_the_duplicate_search_and_says_so() {
+        let home = temp();
+        for i in 0..300 {
+            file(&home.join(format!("Documents/f{i}")), 1);
+        }
+        let r = scan(&dirs(&home), Duration::from_secs(30), &AtomicU64::new(0), false, Some(Duration::ZERO));
+        assert!(r.stopped_early && r.duplicates.is_empty());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn one_job_at_a_time_and_a_delete_is_followed_by_a_new_scan() {
         let home = temp();
         let a = project(&home, "a", DevKind::NodeModules, 12);
         let finder = Finder::default();
         finder.use_dirs(dirs(&home));
         finder.use_trash(fake_trash);
-        finder.start().unwrap();
+        finder.start(false).unwrap();
         for _ in 0..200 {
             if !finder.status().running {
                 break;
@@ -1023,7 +1320,7 @@ mod tests {
         let first = finder.last_result().unwrap();
         assert_eq!(first.dev.len(), 1);
         finder.start_delete(vec![0]).unwrap();
-        assert_eq!(finder.start(), Err(StartError::AlreadyRunning));
+        assert_eq!(finder.start(false), Err(StartError::AlreadyRunning));
         for _ in 0..200 {
             let s = finder.status();
             if !s.running && s.report.is_some() {

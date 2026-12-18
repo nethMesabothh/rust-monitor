@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
+import { isOn } from "./helpers";
 import { unusedFor } from "../src/Finder";
 
 const host = {
@@ -60,6 +61,11 @@ function fakeServer(statuses: object[]) {
   });
 }
 
+/** Radix tabs switch on mouse-down. */
+function openTab(name: RegExp | string) {
+  fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0, ctrlKey: false });
+}
+
 async function openDisk() {
   render(<App initialToken="good" />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Disk" })).toBeTruthy());
@@ -91,11 +97,12 @@ describe("Finder", () => {
   it("ticks only projects left alone for a long time, and shows Docker without a clean button", async () => {
     fakeServer([{ ...idle, result: result() }]);
     await openDisk();
-    const old = (await screen.findByLabelText(/Delete .*oldapp/)) as HTMLInputElement;
-    const busy = screen.getByLabelText(/Delete .*busy/) as HTMLInputElement;
-    await waitFor(() => expect(old.checked).toBe(true));
-    expect(busy.checked).toBe(false);
-    expect(screen.getByText("20.0 GB")).toBeTruthy();
+    const old = (await screen.findByLabelText(/Delete .*oldapp/)) as HTMLButtonElement;
+    const busy = screen.getByLabelText(/Delete .*busy/) as HTMLButtonElement;
+    await waitFor(() => expect(isOn(old)).toBe(true));
+    expect(isOn(busy)).toBe(false);
+    openTab(/Docker/);
+    expect(await screen.findByText(/Disk file 20\.0 GB/)).toBeTruthy();
     expect(screen.getByText("4GB (80%)")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /prune/i })).toBeNull();
   });
@@ -103,7 +110,7 @@ describe("Finder", () => {
   it("asks first, then sends ids (never paths) with the scan id", async () => {
     fakeServer([{ ...idle, result: result() }]);
     await openDisk();
-    await waitFor(() => expect((screen.getByLabelText(/Delete .*oldapp/) as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect(isOn(screen.getByLabelText(/Delete .*oldapp/))).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
     expect(deletes.length).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -131,9 +138,13 @@ describe("Finder", () => {
   it("never ticks files for you, and files go to the Recycle Bin (asked first, ids only)", async () => {
     fakeServer([{ ...idle, result: result() }]);
     await openDisk();
-    const movie = (await screen.findByLabelText(/Move .*movie\.mkv to the Recycle Bin/)) as HTMLInputElement;
-    const iso = screen.getByLabelText(/Move .*setup\.iso/) as HTMLInputElement;
-    expect(movie.checked || iso.checked).toBe(false);
+    await screen.findByLabelText(/Delete .*oldapp/);
+    openTab(/Big files/);
+    const movie = (await screen.findByLabelText(/Move .*movie\.mkv to the Recycle Bin/)) as HTMLButtonElement;
+    expect(isOn(movie)).toBe(false);
+    openTab(/Old downloads/);
+    const iso = (await screen.findByLabelText(/Move .*setup\.iso/)) as HTMLButtonElement;
+    expect(isOn(iso)).toBe(false);
     fireEvent.click(iso);
     fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
     expect(screen.getByText(/Delete 1 folder\(s\) for good and move 1 file\(s\) to the Recycle Bin/)).toBeTruthy();
@@ -149,5 +160,56 @@ describe("Finder", () => {
     expect(screen.queryByText(/Files go to the Recycle Bin/)).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "More info" })[0]);
     expect(screen.getByText(/Files go to the Recycle Bin/)).toBeTruthy();
+  });
+
+  it("lists copies, ticks the extras (not the oldest), and never lets you tick every copy of a file", async () => {
+    const dups = [{ bytes: 8 * 1024 ** 2, files: [4, 5, 6].map((id, i) => ({ id, name: "photo.jpg", path: `C:\\Users\\me\\Pictures\\c${i}\\photo.jpg`, unused_days: 300 - i })) }];
+    fakeServer([{ ...idle, result: result({ dev: [], files: [], duplicates: dups, duplicates_scanned: true }) }]);
+    await openDisk();
+    await screen.findByLabelText("Select all copies");
+    const boxes = () => screen.getAllByLabelText(/Move .*photo\.jpg/) as HTMLButtonElement[];
+    expect(boxes().some((b) => isOn(b))).toBe(false);
+    fireEvent.click(screen.getByLabelText("Select all copies"));
+    expect(boxes().map((b) => isOn(b))).toEqual([false, true, true]);
+    expect(boxes()[0].disabled).toBe(true); // the last copy cannot be ticked
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, delete these" }));
+    await waitFor(() => expect(deletes.length).toBe(1));
+    expect(deletes[0]).toEqual({ scan_id: "scan-1", ids: [5, 6], confirm: true });
+  });
+
+  it("has select all and a search box on a long list, and the list scrolls inside its own box", async () => {
+    const many = Array.from({ length: 14 }, (_, i) => ({
+      id: 10 + i, kind: "big", name: `video${i}.mkv`, path: `C:\\Users\\me\\Videos\\${i % 2 ? "trips" : "work"}\\video${i}.mkv`, bytes: (200 + i) * 1024 ** 2, unused_days: 5,
+    }));
+    fakeServer([{ ...idle, result: result({ dev: [], files: many }) }]);
+    await openDisk();
+    await screen.findByLabelText(/Move .*video0\.mkv/);
+    expect(document.querySelector(".scrollbox")).toBeTruthy();
+    // search narrows the list, and select all ticks only what the search shows
+    fireEvent.change(screen.getByLabelText("Search big files"), { target: { value: "trips" } });
+    expect(screen.getAllByLabelText(/Move /).length).toBe(7);
+    expect(screen.getByText("7 of 14")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Select all big files"));
+    expect((screen.getAllByLabelText(/Move /) as HTMLButtonElement[]).every((b) => isOn(b))).toBe(true);
+    fireEvent.change(screen.getByLabelText("Search big files"), { target: { value: "" } });
+    expect((screen.getAllByLabelText(/Move /) as HTMLButtonElement[]).filter((b) => isOn(b)).length).toBe(7);
+    // a second press clears them
+    fireEvent.click(screen.getByLabelText("Select all big files"));
+    fireEvent.click(screen.getByLabelText("Select all big files"));
+    expect((screen.getAllByLabelText(/Move /) as HTMLButtonElement[]).filter((b) => isOn(b)).length).toBe(0);
+    fireEvent.change(screen.getByLabelText("Search big files"), { target: { value: "zzz" } });
+    expect(screen.getByText("Nothing matches.")).toBeTruthy();
+  });
+
+  it("opens the ? only on click, not on hover", async () => {
+    fakeServer([{ ...idle, result: result() }]);
+    await openDisk();
+    const q = (await screen.findAllByRole("button", { name: "More info" }))[0];
+    fireEvent.mouseEnter(q);
+    fireEvent.mouseOver(q);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(q);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 });

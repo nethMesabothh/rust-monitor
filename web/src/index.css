@@ -1,0 +1,29 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+/* the page's own styles sit in the base layer, so shadcn/ui component classes (utilities) win over them */
+@import "./styles.css" layer(base);
+
+/* shadcn/ui colour names, mapped onto the page's own palette (light and dark follow the system) */
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-muted: var(--soft);
+  --color-muted-foreground: var(--muted);
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--accent);
+  --color-primary: var(--accent);
+  --color-primary-foreground: #ffffff;
+  --color-secondary: var(--soft);
+  --color-secondary-foreground: var(--text);
+  --color-accent: var(--soft);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--bad);
+  --color-popover: var(--text);
+  --color-popover-foreground: var(--bg);
+  --color-card: var(--bg);
+  --color-card-foreground: var(--text);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}

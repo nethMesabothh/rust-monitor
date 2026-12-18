@@ -1,12 +1,15 @@
 /// <reference types="vitest/config" />
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import path from "node:path";
 import { defineConfig } from "vite";
 
 // `npm run build` writes the finished page straight into the Rust project (src/web),
 // where the server embeds it with include_str!. Fixed file names, no hashes: the Rust
 // side asks for exactly /app.js and /app.css.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+  resolve: { alias: { "@": path.resolve(__dirname, "src") } },
   build: {
     outDir: "../src/web",
     emptyOutDir: true,
@@ -27,5 +30,6 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["tests/**/*.test.{ts,tsx}"],
+    setupFiles: ["tests/setup.ts"],
   },
 });

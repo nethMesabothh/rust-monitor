@@ -141,14 +141,37 @@ table.cleanlist th:nth-child(4) { width: 17%; }
 .icon { vertical-align: -3px; flex: none; }
 button .icon { margin-right: .4rem; }
 button.iconbtn { display: inline-flex; align-items: center; }
-.sectionhead { display: flex; align-items: center; gap: .5rem; }
-.sectionhead h2 { margin-right: 0; }
-.sectionhead { margin-top: 0; }
+.sectionhead { display: flex; align-items: center; gap: .4rem; margin: 2.25rem 0 .6rem; }
+.sectionhead h2 { margin: 0; }
 .info { position: relative; display: inline-block; margin: 0 0 0 .4rem; }
 
 button.infobtn { width: 1.15rem; height: 1.15rem; padding: 0; border-radius: 50%; font-size: .7rem; line-height: 1; color: var(--muted); border-color: var(--line); }
-.infotext { display: block; margin: .5rem 0 0; max-width: 36rem; font-size: .8rem; color: var(--muted); }
+.infopop { z-index: 50; max-width: 22rem; padding: .6rem .8rem; border-radius: 8px; background: var(--text); color: var(--bg); font-size: .8rem; line-height: 1.45; box-shadow: 0 6px 24px rgba(0,0,0,.18); text-transform: none; letter-spacing: 0; font-weight: normal; }
+.infopop code { background: rgba(127,127,127,.3); padding: 0 .25rem; border-radius: 3px; }
 .group { margin: 1.4rem 0 .4rem; display: flex; align-items: center; gap: .4rem; font-size: .8rem; color: var(--muted); }
 .group .total { margin-left: auto; }
 .name { max-width: 30rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quietline { color: var(--muted); font-size: .8rem; margin: .5rem 0; }
+
+table.picklist td { vertical-align: middle; }
+table.picklist td:first-child { width: 1.75rem; padding-right: 0; }
+table.picklist td.name { width: auto; }
+
+/* long lists: about 10 rows, then they scroll inside the box */
+.scrollbox { max-height: 29rem; overflow-y: auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.scrollbox table { margin: 0; }
+.scrollbox thead th { position: sticky; top: 0; background: var(--bg); }
+.listtools { display: flex; align-items: center; gap: .9rem; margin: .4rem 0; }
+.selectall { display: inline-flex; align-items: center; gap: .4rem; font-size: .8rem; color: var(--muted); cursor: pointer; }
+.listtools { padding-left: .1rem; }
+.selectall { flex: none; width: auto; margin: 0; }
+.selectall input { padding: 0; margin: 0 .35rem 0 .05rem; width: auto; }
+.searchbox { position: relative; display: inline-flex; align-items: center; color: var(--muted); }
+.searchbox > svg { position: absolute; left: .6rem; pointer-events: none; }
+.tabsize { color: var(--muted); font-weight: normal; font-size: .75rem; }
+.finder-tabs { margin-top: 1rem; }
+.finder-tabs .group { margin-top: .6rem; }
+.tabrow { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--line); }
+.tabrow .info { margin: 0; }
+.tabrow [data-slot="tabs-list"] { flex-wrap: wrap; }
+.finder-tabs [data-slot="tabs-content"] { padding-top: .5rem; }

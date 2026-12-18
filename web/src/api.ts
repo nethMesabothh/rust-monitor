@@ -245,6 +245,8 @@ export interface FinderStatus {
     stopped_early: boolean;
     dev: DevItem[];
     files: FileItem[];
+    duplicates?: { bytes: number; files: { id: number; name: string; path: string; unused_days: number }[] }[];
+    duplicates_scanned?: boolean;
     docker: {
       disk_files: { path: string; bytes: number }[];
       usage: { type: string; total: string; active: string; size: string; reclaimable: string }[];

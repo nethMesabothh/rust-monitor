@@ -3,6 +3,8 @@ import { AuthError, getJson, postJson, type DiskStatus, type Report, type SizeEn
 import { bytes } from "./format";
 import { Clean } from "./Clean";
 import { Finder } from "./Finder";
+import { Search } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import { Meter } from "./Meter";
 
 interface Props {
@@ -135,24 +137,38 @@ export function took(seconds: number): string {
 }
 
 function Sizes({ title, rows, total }: { title: string; rows: SizeEntry[]; total: number }) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const shown = q ? rows.filter((r) => r.path.toLowerCase().includes(q)) : rows;
   return (
     <>
       <h3>{title}</h3>
-      <table className="plain sizes">
-        <thead>
-          <tr><th>Path</th><th>Size</th><th>Share</th></tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 && <tr><td className="empty" colSpan={3}>Nothing found.</td></tr>}
-          {rows.map((r) => (
-            <tr key={r.path}>
-              <td className="path" title={r.path}>{r.path}</td>
-              <td className="num-cell">{bytes(r.bytes)}</td>
-              <td><Meter value={total > 0 ? Math.min(100, (r.bytes * 100) / total) : 0} /></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {rows.length > 2 && (
+        <div className="listtools">
+          <span className="searchbox">
+            <Search size={14} strokeWidth={1.6} aria-hidden="true" />
+            <Input type="search" className="h-8 w-52 pl-8 text-sm" placeholder="Search" aria-label={`Search ${title.toLowerCase()}`} value={query} onChange={(e) => setQuery(e.target.value)} />
+          </span>
+          {q && <span className="hint">{shown.length} of {rows.length}</span>}
+        </div>
+      )}
+      <div className="scrollbox">
+        <table className="plain sizes">
+          <thead>
+            <tr><th>Path</th><th>Size</th><th>Share</th></tr>
+          </thead>
+          <tbody>
+            {shown.length === 0 && <tr><td className="empty" colSpan={3}>Nothing found.</td></tr>}
+            {shown.map((r) => (
+              <tr key={r.path}>
+                <td className="path" title={r.path}>{r.path}</td>
+                <td className="num-cell">{bytes(r.bytes)}</td>
+                <td><Meter value={total > 0 ? Math.min(100, (r.bytes * 100) / total) : 0} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }
