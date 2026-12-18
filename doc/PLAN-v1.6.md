@@ -8,13 +8,13 @@ computer's memory, unsaved documents or running network connections.
 
 ## Done when (first slice)
 
-- [ ] The monitor saves a **snapshot** of your open apps and their windows every 30 seconds, and also when you lock the
+- [x] The monitor saves a **snapshot** of your open apps and their windows every 30 seconds, and also when you lock the
       PC, it goes to sleep, or Windows shuts down.
-- [ ] A power cut or crash keeps the **last good snapshot** (never a half-written file).
-- [ ] A **Workspace** tab shows the last session ("Welcome back"): the apps, with tick boxes.
-- [ ] **Restore** starts the ticked apps and puts each window back (position, size, maximized or not, which monitor).
-- [ ] Apps that are already running are not started twice. Windows programs and Rust Monitor are never restored.
-- [ ] Version says 1.6.0, docs updated, tests pass on Windows and Linux, the zip works on a clean folder.
+- [x] A power cut or crash keeps the **last good snapshot** (never a half-written file).
+- [x] A **Workspace** tab shows the last session ("Welcome back"): the apps, with tick boxes.
+- [x] **Restore** starts the ticked apps and puts each window back (position, size, maximized or not, which monitor).
+- [x] Apps that are already running are not started twice. Windows programs and Rust Monitor are never restored.
+- [x] Version says 1.6.0, docs updated, tests pass on Windows and Linux, the zip works on a clean folder.
 
 ## What it can and cannot bring back
 
@@ -58,7 +58,7 @@ computer's memory, unsaved documents or running network connections.
 4. **Explorer folders and VS Code projects.**
 5. **Named workspaces and history** (save now, restore later, choose from the last sessions).
 6. **Recovery modes:** Manual (default), Smart (safe apps automatically, ask for the rest), Automatic.
-7. **Wrap-up:** version 1.6.0, docs, release.
+7. **Wrap-up: DONE.** Version 1.6.0, docs, release zip.
 
 ## How step 1 works (built)
 
@@ -92,11 +92,12 @@ computer's memory, unsaved documents or running network connections.
   launcher (some start another program and exit, so their windows may not be found; they are then reported as
   "opened" with 0 windows placed).
 
-## Open questions for you
+## Decisions
 
-1. Should step 1-3 be the whole v1.6, with steps 4-6 as v1.7? (Recommended: yes, smaller releases.)
-2. Any apps you never want saved (for example a banking app or a password manager)? A "never save these" list is
-   easy and I would add it in step 2.
+1. v1.6 is steps 1 to 3 only. Steps 4 to 6 (Explorer folders and VS Code projects, named workspaces, recovery
+   modes such as automatic restore after login) are v1.7. Decided.
+2. A "never save these apps" list is not built yet. It is the first thing to add in v1.7.
+3. Start at login: a newer app now updates the copy that starts at login (added during v1.6, see PLAN-v1.5 / RUNNING).
 
 ## Not a goal
 

@@ -80,6 +80,19 @@ Not part of v1.4: daily summary, clean-up suggestions, battery, single exe, upda
 
 Not part of v1.5: daily summary (declined), battery, single exe, cleaning Docker itself.
 
+## v1.6: "put my workspace back" (details in PLAN-v1.6.md)
+
+| # | What | Done when |
+|---|---|---|
+| W1 ✔ | Workspace snapshots | Every 30 s and on lock / sleep / shutdown: your open programs and window places (no titles, no arguments); crash safe; last 10 sessions kept |
+| W2 ✔ | Workspace tab | Last sessions, fullest first, tick boxes, "already open" marker, select all and search |
+| W3 ✔ | Restore | Starts the ticked programs and puts their windows back; refuses Windows programs, temp and Downloads programs; report per program |
+| W4 ✔ | Start at login keeps up to date | A newer app replaces the copy that starts at login; an older app never does |
+| V1 ✔ | Version says 1.6.0 | `--version` shows it |
+
+Not part of v1.6 (planned for v1.7): Explorer folders and VS Code projects, named workspaces, automatic restore after
+login, a "never save these apps" list. Later: browser tabs (needs an extension), terminals, Docker containers.
+
 ## Must do now (the whole list)
 
 | # | What | Why |
@@ -100,6 +113,7 @@ Each item needs a real need first. Do not start one "just because".
 | ~~Save history to disk~~ | Done in v1.1 |
 | ~~Disk space helper~~ | Planned in v1.3 (D1, D2) |
 | ~~List of programs that start at login~~ | Planned in v1.3 (S1, S2) |
+| "Never save these apps" list for workspace memory | First thing for v1.7 |
 | Battery and temperature | Only useful on a laptop; hardware support varies |
 | Daily summary note | You said no (v1.4 talks) |
 | ~~Quick action: close a stuck program~~ | Done in v1.4 (asks first, gentle first, own programs only) |
