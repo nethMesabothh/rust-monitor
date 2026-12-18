@@ -233,7 +233,10 @@ async fn run_local(dir: &std::path::Path, quiet: bool) -> Result<(), Box<dyn Err
     // Remembers which programs are open and where their windows are (this PC only; switch off in settings.json).
     let recorder = if settings.workspace_snapshots && env_nonempty("RUST_MONITOR_NO_WORKSPACE").is_none() {
         match workspace::Recorder::start(&local::workspace_dir(dir), workspace::real_source(), workspace::Config::default()) {
-            Ok(r) => Some(r),
+            Ok(r) => {
+                state.set_workspace_dir(local::workspace_dir(dir));
+                Some(r)
+            }
             Err(e) => {
                 log.log(&format!("workspace snapshots are off: {e}"));
                 None

@@ -175,3 +175,4 @@ table.picklist td.name { width: auto; }
 .tabrow .info { margin: 0; }
 .tabrow [data-slot="tabs-list"] { flex-wrap: wrap; }
 .finder-tabs [data-slot="tabs-content"] { padding-top: .5rem; }
+.sessionpick { font: inherit; padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--text); }

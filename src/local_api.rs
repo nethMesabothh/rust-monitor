@@ -19,6 +19,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/local/disk", get(disk_status))
         .route("/api/v1/local/disk/scan", post(disk_scan))
         .route("/api/v1/local/process/close", post(process_close))
+        .route("/api/v1/local/workspace", get(workspace_status))
         .route("/api/v1/local/finder", get(finder_status))
         .route("/api/v1/local/finder/scan", post(finder_scan))
         .route("/api/v1/local/finder/delete", post(finder_delete))
@@ -48,6 +49,8 @@ struct Info {
     clean: bool,
     /// The finder (big dev folders, Docker size) works on every system.
     finder: bool,
+    /// Workspace memory is on (it can be switched off in settings.json).
+    workspace: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,7 +84,7 @@ fn require_local(state: &AppState) -> Result<(), ApiError> {
 
 async fn info(State(state): State<AppState>) -> Result<Json<Info>, ApiError> {
     require_local(&state)?;
-    Ok(Json(Info { startup: cfg!(windows), disk: true, clean: true, finder: true }))
+    Ok(Json(Info { startup: cfg!(windows), disk: true, clean: true, finder: true, workspace: state.workspace_dir().is_some() }))
 }
 
 async fn startup_list(State(state): State<AppState>) -> Result<Json<StartupList>, ApiError> {
@@ -268,4 +271,16 @@ async fn finder_delete(
         Err(StartError::AlreadyRunning) => Err(error(StatusCode::CONFLICT, "a search or delete is already running")),
         Err(StartError::NoThread) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "cannot start")),
     }
+}
+
+/// The saved sessions (what was open, where). Reads only; nothing is started.
+async fn workspace_status(State(state): State<AppState>) -> Result<Json<crate::workspace::WorkspaceView>, ApiError> {
+    require_local(&state)?;
+    let Some(dir) = state.workspace_dir() else { return Err(error(StatusCode::NOT_FOUND, "workspace memory is off")) };
+    let view = tokio::task::spawn_blocking(move || {
+        crate::workspace::view(&crate::workspace::Store::new(&dir, crate::workspace::KEEP_SESSIONS), &crate::workspace::running_exes())
+    })
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not read the saved sessions"))?;
+    Ok(Json(view))
 }

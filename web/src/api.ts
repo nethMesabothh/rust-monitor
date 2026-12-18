@@ -98,6 +98,21 @@ export interface LocalInfo {
   clean?: boolean;
   /** The finder for big folders and Docker (older servers do not send it). */
   finder?: boolean;
+  /** Workspace memory is on (older servers do not send it). */
+  workspace?: boolean;
+}
+
+export interface WorkspaceView {
+  default_id: string | null;
+  sessions: {
+    id: string;
+    created_unix: number;
+    reason: string;
+    monitors: number;
+    apps_count: number;
+    windows_count: number;
+    apps: { name: string; exe: string; windows: number; already_open: boolean }[];
+  }[];
 }
 
 export interface SizeEntry {

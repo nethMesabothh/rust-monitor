@@ -70,6 +70,8 @@ struct Inner {
     scanner: Scanner,
     cleaner: crate::cleanup::CleanScanner,
     finder: crate::finder::Finder,
+    /// Where the workspace snapshots are (personal mode, when switched on).
+    workspace_dir: Mutex<Option<std::path::PathBuf>>,
     updater: crate::update::Updater,
 }
 
@@ -157,6 +159,7 @@ impl AppState {
                 scanner: Scanner::default(),
                 cleaner: crate::cleanup::CleanScanner::default(),
                 finder: crate::finder::Finder::default(),
+                workspace_dir: Mutex::new(None),
                 updater: crate::update::Updater::default(),
             }),
         })
@@ -290,6 +293,14 @@ impl AppState {
     pub fn latest_numbers(&self, agent_id: &str) -> Option<(f32, f64)> {
         let hosts = self.inner.hosts.read().unwrap_or_else(|e| e.into_inner());
         hosts.get(agent_id).map(|e| (e.report.metrics.cpu_percent, e.report.metrics.mem_percent()))
+    }
+
+    pub fn set_workspace_dir(&self, dir: std::path::PathBuf) {
+        *self.inner.workspace_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    pub fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        self.inner.workspace_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn finder(&self) -> &crate::finder::Finder {
@@ -915,6 +926,53 @@ mod tests {
         assert!(!old.exists(), "the old file is deleted");
         assert!(fresh.exists() && outside.exists(), "fresh files and neighbours stay");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_workspace_list_is_personal_mode_only_needs_the_token_and_only_reads() {
+        use crate::workspace::{FORMAT_VERSION, Rect, SavedApp, SavedWindow, Snapshot, Store, WinState};
+        let dir = std::env::temp_dir().join(format!("rm-api-ws-{}", random_hex(6)));
+        let store = Store::new(&dir, 10);
+        let window = SavedWindow { monitor: 0, rect: Rect { x: 1, y: 2, width: 300, height: 200 }, state: WinState::Normal };
+        store
+            .save_current(&Snapshot {
+                version: FORMAT_VERSION,
+                created_unix: 1_700_000_000,
+                reason: "timer".into(),
+                monitors: vec![Rect { x: 0, y: 0, width: 1920, height: 1080 }],
+                apps: vec![SavedApp { name: "editor".into(), exe: "C:\\Apps\\editor.exe".into(), windows: vec![window.clone(), window] }],
+            })
+            .unwrap();
+        store.archive_current().unwrap();
+
+        let client = reqwest::Client::new();
+        let base = start().await;
+        let r = client.get(format!("{base}/api/v1/local/workspace")).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 404, "not in personal mode");
+
+        let state = AppState::new(ADMIN, VIEWER, None).unwrap();
+        state.enable_local_tools();
+        let base = start_with(state.clone()).await;
+        let url = format!("{base}/api/v1/local/workspace");
+        let r = client.get(&url).bearer_auth(VIEWER).send().await.unwrap();
+        assert_eq!(r.status(), 404, "switched off: no folder set");
+        let info: serde_json::Value = client.get(format!("{base}/api/v1/local/info")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(info["workspace"], false);
+
+        state.set_workspace_dir(dir.clone());
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
+        let v: serde_json::Value = client.get(&url).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(v["sessions"][0]["apps_count"], 1);
+        assert_eq!(v["sessions"][0]["windows_count"], 2);
+        assert_eq!(v["sessions"][0]["apps"][0]["name"], "editor");
+        assert_eq!(v["sessions"][0]["apps"][0]["already_open"], false);
+        assert_eq!(v["default_id"], v["sessions"][0]["id"]);
+        let info: serde_json::Value = client.get(format!("{base}/api/v1/local/info")).bearer_auth(VIEWER).send().await.unwrap().json().await.unwrap();
+        assert_eq!(info["workspace"], true);
+        // only a read: it cannot be asked to do anything
+        assert_eq!(client.post(&url).bearer_auth(VIEWER).send().await.unwrap().status(), 405);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

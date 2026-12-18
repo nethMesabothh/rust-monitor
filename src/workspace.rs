@@ -418,11 +418,92 @@ impl Store {
         self.history_files().into_iter().filter_map(|(_, p)| Store::read(&p)).collect()
     }
 
+    /// The same, each with its id (the file name without ".json").
+    pub fn sessions_with_ids(&self) -> Vec<(String, Snapshot)> {
+        self.history_files()
+            .into_iter()
+            .filter_map(|(_, p)| {
+                let id = p.file_stem()?.to_string_lossy().to_string();
+                Some((id, Store::read(&p)?))
+            })
+            .collect()
+    }
+
     fn prune(&self) {
         for (_, path) in self.history_files().into_iter().skip(self.keep) {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+// ------------------------------------------------------------------ what the page shows
+
+#[derive(Debug, Serialize)]
+pub struct AppView {
+    pub name: String,
+    pub exe: String,
+    pub windows: usize,
+    /// A program with this path is running now (so restoring would not start it again).
+    pub already_open: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionView {
+    pub id: String,
+    pub created_unix: u64,
+    pub reason: String,
+    pub monitors: usize,
+    pub apps_count: usize,
+    pub windows_count: usize,
+    pub apps: Vec<AppView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkspaceView {
+    /// Newest first.
+    pub sessions: Vec<SessionView>,
+    /// The fullest of the saved sessions (the newest one if several are equally full).
+    pub default_id: Option<String>,
+}
+
+/// Paths (lower case) of the programs running now.
+pub fn running_exes() -> std::collections::HashSet<String> {
+    process_table()
+        .map(|(t, _)| t.into_values().filter_map(|p| p.exe).map(|e| e.to_string_lossy().to_ascii_lowercase()).collect())
+        .unwrap_or_default()
+}
+
+/// The saved sessions as the page shows them.
+pub fn view(store: &Store, running: &std::collections::HashSet<String>) -> WorkspaceView {
+    let sessions: Vec<SessionView> = store
+        .sessions_with_ids()
+        .into_iter()
+        .map(|(id, s)| SessionView {
+            id,
+            created_unix: s.created_unix,
+            reason: s.reason.clone(),
+            monitors: s.monitors.len(),
+            apps_count: s.apps.len(),
+            windows_count: s.apps.iter().map(|a| a.windows.len()).sum(),
+            apps: s
+                .apps
+                .iter()
+                .map(|a| AppView {
+                    name: a.name.clone(),
+                    exe: a.exe.clone(),
+                    windows: a.windows.len(),
+                    already_open: running.contains(&a.exe.to_ascii_lowercase()),
+                })
+                .collect(),
+        })
+        .collect();
+    // the list is newest first, so the first maximum is the newest of the fullest
+    let default_id = sessions.iter().fold(None::<&SessionView>, |best, s| match best {
+        Some(b) if b.apps_count >= s.apps_count => Some(b),
+        _ => Some(s),
+    });
+    let default_id = default_id.map(|s| s.id.clone());
+    WorkspaceView { sessions, default_id }
 }
 
 // ------------------------------------------------------------------ the recorder
@@ -850,6 +931,28 @@ mod tests {
         store.save_current(&snap(300, &["a.exe"])).unwrap(); // same picture again
         assert!(store.archive_current().unwrap().is_none());
         assert_eq!(store.sessions().len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // ---- what the page shows
+
+    #[test]
+    fn the_view_counts_marks_open_programs_and_picks_the_fullest_recent_session() {
+        let dir = temp();
+        let store = Store::new(&dir, 10);
+        for (t, exes) in [(100u64, vec!["a.exe", "b.exe", "c.exe"]), (200, vec!["a.exe", "b.exe", "d.exe"]), (300, vec!["a.exe"])] {
+            store.save_current(&snap(t, &exes)).unwrap();
+            store.archive_current().unwrap();
+        }
+        let running = std::collections::HashSet::from(["b.exe".to_string()]);
+        let v = view(&store, &running);
+        assert_eq!(v.sessions.iter().map(|s| s.created_unix).collect::<Vec<_>>(), vec![300, 200, 100]);
+        assert_eq!(v.sessions[1].apps_count, 3);
+        assert_eq!(v.sessions[1].windows_count, 3);
+        assert_eq!(v.default_id.as_deref(), Some(v.sessions[1].id.as_str()), "the fullest; the newest of equally full ones");
+        let open: Vec<_> = v.sessions[1].apps.iter().map(|a| (a.name.as_str(), a.already_open)).collect();
+        assert_eq!(open, vec![("a", false), ("b", true), ("d", false)]);
+        assert!(view(&Store::new(&temp(), 10), &running).default_id.is_none());
         fs::remove_dir_all(dir).unwrap();
     }
 
