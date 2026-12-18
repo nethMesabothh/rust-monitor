@@ -6,11 +6,11 @@ Goal: free disk space safely, with one click, and be told when a new version exi
 
 - [x] **Fix**: with one PC in personal mode, the Machines list is hidden (its details are already open).
 - [x] **Update check**: the page says "New version 1.5.0 is out" when GitHub has a newer release.
-- [ ] **Clean-up page**: a "Clean" tab lists safe places with their sizes. You tick what to remove, see the total, press
-      Clean, and get a report: how much was freed, what was skipped because it was in use.
-- [ ] **Finder** (on the Disk page, below "Free up space"): finds big files, duplicate files, old downloads,
-      `node_modules` / Rust `target` folders, and shows how big Docker's disk is. Details below.
-- [ ] Version says 1.5.0, docs updated, tests pass on Windows and Linux, the zip works on a clean folder.
+- [x] **Free up space** (on the Disk page, under the drives): lists safe places with their sizes. You tick what to
+      delete, see the total, confirm, and get a report: how much was freed, what was skipped because it was in use.
+- [x] **Big things** (on the Disk page, below "Free up space"): tabs for project folders (`node_modules`, Rust
+      `target`), big files, old downloads, copies of the same file, and Docker (shown only). Details below.
+- [x] Version says 1.5.0, docs updated, tests pass on Windows and Linux, the zip works on a clean folder.
 
 ## What research says (so we do not promise too much)
 
@@ -90,8 +90,16 @@ sends ids, never paths), nothing is followed through links, and files in use are
 - Source: [Docker forum](https://forums.docker.com/t/one-click-script-to-shrink-docker-data-vhdx-on-windows-prune-fstrim-diskpart-compact/152616),
   [Windows OS Hub](https://woshub.com/shrink-wsl2-and-docker-desktop-vhdx-files-in-windows/).
 
-### Steps (each one finished and checked before the next)
+### Steps (all done)
 1. Dev leftovers (node_modules, target) and Docker size: show them, delete the dev ones.
 2. Big files and old downloads: list, Move to Recycle Bin.
 3. Duplicates: find, tick the extra copies, Move to Recycle Bin.
 4. Wrap-up: version 1.5.0, docs, release.
+
+### How it ended up (differences from the plan above)
+- "Free up space" is a section on the **Disk** page, not a separate tab.
+- Copies are searched only when you press **Find copies** (it has to read your files, so it is slower).
+- Long lists show 10 rows and scroll; they have **All** (select all) and a search box. "All" on copies ticks every
+  copy except the oldest.
+- Page parts now come from shadcn/ui (Radix): confirm pop-up, click-only "?" pop-up, tabs, checkboxes.
+- Not tried on a real PC: Windows' own prompt for a file too big for the Recycle Bin.

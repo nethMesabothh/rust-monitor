@@ -40,7 +40,7 @@ What it does for you:
   Right click: **Open** or **Quit** (Quit saves your history first, then stops the monitor; it starts again at the
   next login if you chose start at login). If you do not see it, it may be in the hidden-icons arrow next to the clock.
 - **App window** with three tabs: **Machines** (charts, top programs, drives), **Disk** (what fills it: biggest folders
-  and files, read only) and **Startup** (what starts at login; switch your own entries off and on again). In the top programs lists, **Close** asks the program to close (it may offer to save); **Force close** is a second press. Windows programs and Rust Monitor itself are never closed.
+  and files, read only; plus **Free up space** and **Big things**, which delete only after you tick and confirm) and **Startup** (what starts at login; switch your own entries off and on again). In the top programs lists, **Close** asks the program to close (it may offer to save); **Force close** is a second press. Windows programs and Rust Monitor itself are never closed.
 - **Pop-up** when an alert starts (for example "Disk at 91%"). One per problem, not every few seconds.
 - **24 hours of history**, saved to disk every minute and restored after a restart or reboot.
 - **Your own alert limits**: `rust-monitor-server --settings` creates and shows `settings.json`.

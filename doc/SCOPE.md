@@ -68,6 +68,18 @@ Not part of v1.3: code signing (your decision: skip), single-exe build, battery,
 
 Not part of v1.4: daily summary, clean-up suggestions, battery, single exe, update check.
 
+## v1.5: "free up space" (details in PLAN-v1.5.md)
+
+| # | What | Done when |
+|---|---|---|
+| U1 ✔ | Update check | The page says when a newer release exists; asks GitHub at most every 6 hours; can be switched off |
+| F1 ✔ | Free up space (Disk page) | Temp files, crash reports, thumbnails, browser and dev caches, Recycle Bin: sizes first, tick, confirm, delete, report |
+| F2 ✔ | Big things (Disk page) | Tabs: project folders (`node_modules`, Rust `target`) deleted; big files, old downloads and copies of the same file go to the Recycle Bin (one copy always stays); Docker is shown only |
+| F3 ✔ | Long lists | 10 rows, then scroll; select all and search |
+| V1 ✔ | Version says 1.5.0 | `--version` shows it |
+
+Not part of v1.5: daily summary (declined), battery, single exe, cleaning Docker itself.
+
 ## Must do now (the whole list)
 
 | # | What | Why |
@@ -89,7 +101,7 @@ Each item needs a real need first. Do not start one "just because".
 | ~~Disk space helper~~ | Planned in v1.3 (D1, D2) |
 | ~~List of programs that start at login~~ | Planned in v1.3 (S1, S2) |
 | Battery and temperature | Only useful on a laptop; hardware support varies |
-| Daily summary note | Nice to have; no real need yet |
+| Daily summary note | You said no (v1.4 talks) |
 | ~~Quick action: close a stuck program~~ | Done in v1.4 (asks first, gentle first, own programs only) |
 | ~~Tray icon~~ | Planned in v1.3 (R1) |
 | Fully native Rust screens (no web page, e.g. egui) | Large rewrite; the app window (A1) gives the app feel for much less |
